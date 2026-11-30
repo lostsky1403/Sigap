@@ -354,3 +354,66 @@ describe('/queues/new: a backend failure is presented, not leaked', () => {
 		expect(document.body.textContent).not.toContain('upstream connect error');
 	});
 });
+
+/**
+ * An empty catalog.
+ *
+ * The walk-in form has no facility to offer when the catalog is empty, so
+ * the page replaces the form with the same empty state /faskes and Beranda
+ * use — instead of rendering an empty select whose submit can only fail with
+ * "Fasilitas wajib diisi", blaming the citizen for a catalog the operator has
+ * not filled.
+ */
+describe('/queues/new: an empty catalog', () => {
+	it('shows the empty catalog state instead of the form when no facilities exist', async () => {
+		const calls = mockApi((url) =>
+			url.includes('/public/facilities')
+				? jsonResponse({ success: true, data: [] })
+				: jsonResponse({ success: true, data: {} })
+		);
+		render(WalkIn);
+
+		await waitFor(() => expect(document.body.textContent).toContain('Belum ada data faskes'));
+		// The state names the consequence, not the citizen.
+		expect(document.body.textContent).toContain('nomor antrean belum bisa diambil');
+		expect(document.body.textContent).toContain('diaktifkan oleh pengelola');
+		// No form at all: no select, no submit, no request to fail.
+		expect(screen.queryByLabelText(/Fasilitas/i, { selector: 'select, input, textarea' })).toBeNull();
+		expect(screen.queryByRole('button', { name: /Ambil nomor antrean/ })).toBeNull();
+		expect(document.body.textContent).not.toContain('wajib diisi');
+		expect(calls.some((c) => c.method === 'POST')).toBe(false);
+
+		// The check-in alternative stays: someone who already has a booking
+		// keeps a way forward even while the catalog is empty.
+		expect(
+			screen.getByRole('link', { name: /Gunakan kode check-in/ }).getAttribute('href')
+		).toBe('/appointments/check-in');
+	});
+
+	it('reloads the catalog from the empty state and shows the form once facilities arrive', async () => {
+		let facilityCalls = 0;
+		mockApi((url) => {
+			if (url.includes('/public/facilities')) {
+				facilityCalls += 1;
+				return jsonResponse({
+					success: true,
+					data: facilityCalls === 1 ? [] : FACILITIES
+				});
+			}
+			return jsonResponse({ success: true, data: {} });
+		});
+		render(WalkIn);
+
+		await waitFor(() => expect(document.body.textContent).toContain('Belum ada data faskes'));
+		await fireEvent.click(screen.getByRole('button', { name: /Muat ulang/ }));
+
+		// The form is back and usable: the select is enabled and offers the
+		// facility that just arrived. The field itself is awaited first —
+		// unlike the loading state, the empty state renders NO form at all, so
+		// `waitForFacilities` would throw before the reload lands.
+		await screen.findByLabelText(/Fasilitas/i, { selector: 'select, input, textarea' });
+		const select = await waitForFacilities();
+		expect(select.options.length).toBeGreaterThan(1);
+		expect(facilityCalls).toBe(2);
+	});
+});

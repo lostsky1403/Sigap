@@ -865,4 +865,98 @@ describe('/appointments/new', () => {
 		expect(code?.textContent?.trim()).toBe('COPY12');
 		expect(code?.tagName).toBe('P');
 	});
+
+	describe('an empty catalog', () => {
+		function emptyCatalogHandler(url: string) {
+			if (url.includes('/public/facilities')) {
+				return jsonResponse({ success: true, data: [] });
+			}
+			if (url.includes('/public/service-units')) {
+				return jsonResponse({ success: true, data: [] });
+			}
+			throw new Error(`unexpected request: ${url}`);
+		}
+
+		it('shows the empty catalog state instead of the form when no facilities exist', async () => {
+			const calls = mockApi(emptyCatalogHandler);
+			render(Booking);
+
+			await waitFor(() => expect(document.body.textContent).toContain('Belum ada data faskes'));
+			// The state names the consequence, not the citizen: booking is
+			// impossible because the catalog is empty, not because they left a
+			// field blank.
+			expect(document.body.textContent).toContain('janji temu belum bisa dibuat');
+			expect(document.body.textContent).toContain('diaktifkan oleh pengelola');
+			// No form at all: no select to submit, no validation to blame them
+			// with, no request to fail.
+			expect(
+				screen.queryByLabelText(/Fasilitas/i, { selector: 'select, input, textarea' })
+			).toBeNull();
+			expect(document.body.textContent).not.toContain('wajib diisi');
+			expect(
+				screen.queryByRole('button', { name: /Konfirmasi janji temu|Lanjutkan/ })
+			).toBeNull();
+			expect(calls.some((c) => c.method === 'POST')).toBe(false);
+		});
+
+		it('reloads the catalog from the empty state and shows the form once facilities arrive', async () => {
+			let facilityCalls = 0;
+			const calls = mockApi((url) => {
+				if (url.includes('/public/facilities')) {
+					facilityCalls += 1;
+					return jsonResponse({
+						success: true,
+						data: facilityCalls === 1 ? [] : FACILITIES
+					});
+				}
+				return defaultHandler(url);
+			});
+			render(Booking);
+
+			await waitFor(() => expect(document.body.textContent).toContain('Belum ada data faskes'));
+			await fireEvent.click(screen.getByRole('button', { name: /Muat ulang/ }));
+
+			await waitFor(() => expect(facilityField()).toBeTruthy());
+			expect((facilityField() as HTMLSelectElement).options.length).toBeGreaterThan(1);
+			expect(calls.filter((c) => c.url.includes('/public/facilities')).length).toBe(2);
+		});
+
+		it('drops a draft facility that is no longer in the catalog, but keeps the typed fields', async () => {
+			window.sessionStorage.setItem(
+				'sigap:booking:draft',
+				JSON.stringify({
+					facilityId: 'deadbeef-dead-4eef-8ead-beefdeadbeef',
+					serviceUnitId: 'also-stale',
+					appointmentTime: FUTURE,
+					patientName: 'Siti Rahma',
+					patientPhone: '081234567890',
+					notes: ''
+				})
+			);
+			let facilityCalls = 0;
+			mockApi((url) => {
+				if (url.includes('/public/facilities')) {
+					facilityCalls += 1;
+					return jsonResponse({
+						success: true,
+						data: facilityCalls === 1 ? [] : FACILITIES
+					});
+				}
+				return defaultHandler(url);
+			});
+			render(Booking);
+
+			// Empty catalog first: the empty state, not a form opened on step 2
+			// with a facility that does not exist.
+			await waitFor(() => expect(document.body.textContent).toContain('Belum ada data faskes'));
+			await fireEvent.click(screen.getByRole('button', { name: /Muat ulang/ }));
+
+			await waitFor(() => expect(facilityField()).toBeTruthy());
+			// The stale selection is gone; the citizen starts at step 1.
+			expect((facilityField() as HTMLSelectElement).value).toBe('');
+			// Their own words survived: the name is still there (the step-3
+			// fieldset is in the DOM, only hidden by CSS until its step).
+			expect((nameField() as HTMLInputElement).value).toBe('Siti Rahma');
+		});
+	});
 });

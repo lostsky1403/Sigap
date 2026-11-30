@@ -8,9 +8,10 @@
 	import Textarea from '$lib/ui/Textarea.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import ErrorState from '$lib/ui/ErrorState.svelte';
+	import EmptyState from '$lib/ui/EmptyState.svelte';
 	import PageHeader from '$lib/ui/PageHeader.svelte';
 	import { RADIUS } from '$lib/design/tokens';
-	import { AlertTriangle, CalendarCheck, Copy, Check } from 'lucide-svelte';
+	import { AlertTriangle, CalendarCheck, Copy, Check, FolderSearch } from 'lucide-svelte';
 	import Icon from '$lib/ui/Icon.svelte';
 	import {
 		bookAppointment,
@@ -591,10 +592,20 @@
 				facilityId = preselected;
 				clearDraft();
 			} else if (draft) {
-				// A refresh, or a trip back through history, restores the
-				// half-finished booking instead of starting over.
-				facilityId = draft.facilityId;
-				serviceUnitId = draft.serviceUnitId;
+				/*
+					A draft facility is restored only if it is still in the
+					catalog. Restoring a stale id behind an empty select is the
+					same phantom-selection bug the preselected branch above
+					guards against — and with an empty catalog it is worse: the
+					form would open on step 2 with a facility that does not
+					exist. The typed fields are the citizen's own words and
+					are kept regardless; only the catalog-bound selections are
+					dropped when the catalog no longer contains them.
+				*/
+				if (draft.facilityId && facilities.some((f) => f.id === draft.facilityId)) {
+					facilityId = draft.facilityId;
+					serviceUnitId = draft.serviceUnitId;
+				}
 				appointmentTime = draft.appointmentTime;
 				patientName = draft.patientName;
 				patientPhone = draft.patientPhone;
@@ -652,6 +663,27 @@
 			<div class="sigap-booking__loading" role="status" aria-busy="true" aria-live="polite">
 				<p class="sigap-booking__loading-text">Memuat data fasilitas...</p>
 			</div>
+		</section>
+	{:else if facilities.length === 0}
+		<!--
+			An empty catalog is an operational state, not a citizen error — the
+			same distinction /faskes and Beranda draw with this exact copy. The
+			whole form is replaced rather than shown with an empty select: a
+			select with nothing in it invites a submit that can only fail, and
+			the validation would then blame the citizen ("Fasilitas wajib
+			diisi") for a catalog the operator has not filled. Retry is the
+			only honest way out here; a walk-in needs the same catalog, so
+			offering it as an alternative would send the citizen to the same
+			empty state on another page.
+		-->
+		<section class="sigap-booking__section">
+			<EmptyState
+				title="Belum ada data faskes"
+				description="Daftar fasilitas kesehatan masih kosong, jadi janji temu belum bisa dibuat. Faskes akan tersedia di sini setelah diaktifkan oleh pengelola."
+				icon={FolderSearch}
+				actionLabel="Muat ulang"
+				onAction={loadFacilities}
+			/>
 		</section>
 	{:else if result}
 		<!-- ============================ SUCCESS ============================ -->
