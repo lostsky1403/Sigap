@@ -3,13 +3,14 @@
 	import WalkInForm from '$lib/citizen/WalkInForm.svelte';
 	import PageHeader from '$lib/ui/PageHeader.svelte';
 	import { RADIUS } from '$lib/design/tokens';
-	import { AlertTriangle, TicketCheck, Copy, Check } from 'lucide-svelte';
+	import { AlertTriangle, TicketCheck, Copy, Check, FolderSearch } from 'lucide-svelte';
 	import Icon from '$lib/ui/Icon.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import { listPublicFacilities, generateQueueTicket, normalizeQueueTicket } from '$lib/api/endpoints/public';
 	import { isAbort, type ApiError } from '$lib/api/errors';
 	import { hasSession as readHasSession } from '$lib/stores/session';
 	import ErrorState from '$lib/ui/ErrorState.svelte';
+	import EmptyState from '$lib/ui/EmptyState.svelte';
 	import type { PublicFacility } from '$lib/api/types/api';
 	import type { Option } from '$lib/ui/Select.svelte';
 	import {
@@ -172,6 +173,27 @@
 				{hasSession}
 				onRetry={loadFacilities}
 				retryLabel="Muat ulang"
+			/>
+		</section>
+	{:else if catalogState === 'ready' && facilities.length === 0}
+		<!--
+			An empty catalog is an operational state, not a citizen error — the
+			same distinction /faskes and Beranda draw with this exact copy. The
+			whole form is replaced rather than shown with an empty select: a
+			select with nothing in it invites a submit that can only fail, and
+			the form would then blame the citizen ("Fasilitas wajib diisi") for
+			a catalog the operator has not filled. The check-in link above
+			stays visible — someone who already has a booking keeps a way
+			forward — but booking needs the same catalog, so it is not offered
+			as an alternative here.
+		-->
+		<section class="sigap-walkin__section" style:border-radius={RADIUS.panel}>
+			<EmptyState
+				title="Belum ada data faskes"
+				description="Daftar fasilitas kesehatan masih kosong, jadi nomor antrean belum bisa diambil. Faskes akan tersedia di sini setelah diaktifkan oleh pengelola."
+				icon={FolderSearch}
+				actionLabel="Muat ulang"
+				onAction={loadFacilities}
 			/>
 		</section>
 	{:else if ticket}
