@@ -232,12 +232,12 @@ describe('citizen flow helpers', () => {
 	});
 
 	it('builds the canonical check-in deep link', () => {
-		const link = checkInDeepLink('appt-1', 'AB12CD');
-		expect(link).toBe('/appointments/check-in?appointment_id=appt-1&checkin_code=AB12CD');
+		const link = checkInDeepLink('AB12CD');
+		expect(link).toBe('/appointments/check-in?checkin_code=AB12CD');
 		// URL-encoded, so a value with a reserved character cannot corrupt the
 		// query string.
-		expect(checkInDeepLink('a b', 'c&d')).toContain('appointment_id=a+b');
-		expect(checkInDeepLink('', '')).toBe('/appointments/check-in');
+		expect(checkInDeepLink('c&d')).toContain('checkin_code=c%26d');
+		expect(checkInDeepLink('')).toBe('/appointments/check-in');
 	});
 
 	it('renders a server message verbatim and reserves one generic string', () => {
@@ -622,7 +622,7 @@ describe('/appointments/new', () => {
 		expect(body.appointment_time).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/);
 	});
 
-	it('shows the check-in code and a deep link carrying both canonical params', async () => {
+	it('shows the check-in code and a deep link carrying only the code', async () => {
 		mockApi((url) => {
 			if (url === '/api/v1/appointments') {
 				return jsonResponse({
@@ -646,23 +646,26 @@ describe('/appointments/new', () => {
 		await waitFor(() => expect(document.body.textContent).toContain('Janji temu berhasil'));
 		// The code the citizen has to write down.
 		expect(document.querySelector('[data-testid="booking-checkin-code"]')?.textContent?.trim()).toBe('ZZ99YY');
-		expect(document.querySelector('[data-testid="booking-appointment-id"]')?.textContent?.trim()).toBe('appt-xyz');
+		// P-02: the confirmation no longer surfaces the appointment UUID at
+		// all — the code is the only thing check-in needs, on this device
+		// or any other.
+		expect(document.querySelector('[data-testid="booking-appointment-id"]')).toBeNull();
+		expect(document.body.textContent).not.toContain('appt-xyz');
+		expect(document.body.textContent).not.toContain('Detail teknis');
 
-		// The deep link uses the canonical names, not the legacy aliases.
+		// The deep link carries only the code, under its canonical name.
 		const cta = screen.getByRole('link', { name: /Lanjut ke Check-In/ });
 		const href = cta.getAttribute('href') ?? '';
-		expect(href).toContain('appointment_id=appt-xyz');
 		expect(href).toContain('checkin_code=ZZ99YY');
 
 		/*
-			Checked against the parsed parameter NAMES, not a substring. A naive
-			`not.toContain('id=')` is wrong: "appointment_id=" contains "id=", so
-			the assertion would fail on the very link it is meant to bless. The
-			legacy aliases are the single-word names, and that is what has to be
-			absent.
+			Checked against the parsed parameter NAMES, not a substring. The
+			appointment id must be absent entirely — not merely renamed —
+			because check-in no longer accepts one.
 		*/
 		const params = new URLSearchParams(href.split('?')[1] ?? '');
-		expect([...params.keys()].sort()).toEqual(['appointment_id', 'checkin_code']);
+		expect([...params.keys()].sort()).toEqual(['checkin_code']);
+		expect(params.has('appointment_id')).toBe(false);
 		expect(params.has('id')).toBe(false);
 		expect(params.has('code')).toBe(false);
 	});

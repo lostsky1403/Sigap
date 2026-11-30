@@ -497,15 +497,14 @@ export function visitGuidance(
 /**
  * Builds the check-in deep link from a booking result.
  *
- * Uses the canonical `appointment_id` / `checkin_code` names. The check-in
- * route also accepts the legacy `id` / `code` aliases, but a link this page
- * generates has no reason to use them: new links that speak the old dialect
- * keep the old dialect alive, and the aliases exist for links already in
- * people's inboxes, not for new ones.
+ * Code-only (P-02): the link carries just `checkin_code`. The check-in
+ * route no longer needs — or accepts — an appointment id, so a link this
+ * page generates has no reason to carry one. Older links that still carry
+ * `appointment_id` keep working: the check-in page ignores that parameter
+ * and prefills from the code.
  */
-export function checkInDeepLink(appointmentId: string, checkinCode: string): string {
+export function checkInDeepLink(checkinCode: string): string {
 	const params = new URLSearchParams();
-	if (appointmentId) params.set('appointment_id', appointmentId);
 	if (checkinCode) params.set('checkin_code', checkinCode);
 	const query = params.toString();
 	return query ? `/appointments/check-in?${query}` : '/appointments/check-in';

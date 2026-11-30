@@ -33,7 +33,6 @@
 	 * them and sends them away from the page that can.
 	 */
 
-	let appointmentId = '';
 	let checkinCode = '';
 	let submitting = false;
 	let ticket: CheckInResult | null = null;
@@ -85,16 +84,18 @@
 	/**
 	 * Reads the deep link.
 	 *
-	 * Canonical names are `appointment_id` and `checkin_code`. The legacy
-	 * aliases `id` and `code` are still honoured, because links generated
-	 * before this phase are already in people's messages and history and
-	 * breaking them would strand a citizen who has an appointment and a code.
-	 * The canonical name wins when both are present, so a link can be
-	 * upgraded by simply renaming the parameter.
+	 * Canonical name is `checkin_code`. The legacy alias `code` is still
+	 * honoured, because links generated before this phase are already in
+	 * people's messages and history. The canonical name wins when both are
+	 * present, so a link can be upgraded by simply renaming the parameter.
+	 *
+	 * Older links also carry `appointment_id` (or `id`). That parameter is
+	 * now ignored: check-in is code-only (P-02) and the id is no longer
+	 * needed — or asked for — anywhere. A link that carries both still
+	 * works, because the code it carries is all this page needs.
 	 */
 	onMount(() => {
 		const params = new URLSearchParams(window.location.search);
-		appointmentId = params.get('appointment_id') ?? params.get('id') ?? '';
 		checkinCode = params.get('checkin_code') ?? params.get('code') ?? '';
 	});
 
@@ -104,7 +105,7 @@
 		failure = null;
 		copyHint = '';
 
-		const outcome = await checkInAppointment(String(appointmentId ?? "").trim(), String(checkinCode ?? "").trim());
+		const outcome = await checkInAppointment(String(checkinCode ?? '').trim());
 
 		// An abort is a navigation, not a failure.
 		submitting = false;
@@ -147,7 +148,6 @@
 		ticket = null;
 		failure = null;
 		copyHint = '';
-		appointmentId = '';
 		checkinCode = '';
 	}
 </script>
@@ -159,7 +159,7 @@
 <div class="sigap-page sigap-checkin">
 	<PageHeader
 		title="Check-in janji temu"
-		description="Masukkan ID janji temu dan kode check-in yang Anda terima. Kode bersifat case-insensitive."
+		description="Masukkan kode check-in 6 karakter yang Anda terima saat membuat janji temu. Kode bersifat case-insensitive."
 	/>
 
 	<!--
@@ -186,10 +186,10 @@
 	{:else}
 		<section class="sigap-checkin__panel" style:border-radius={RADIUS.panel}>
 			<!--
-				The three identifiers are collapsed behind a disclosure so they
-				are still reachable but no longer a wall of prose before the two
-				fields the citizen actually needs. The inline field helpers still
-				say where each value comes from; this expands the full picture —
+				The two identifiers are collapsed behind a disclosure so they
+				are still reachable but no longer a wall of prose before the
+				field the citizen actually needs. The inline field helper still
+				says where the code comes from; this expands the full picture —
 				including the queue number, which is produced after check-in and
 				is never typed on this page — for anyone who wants it.
 			-->
@@ -197,17 +197,11 @@
 				<summary class="sigap-checkin__explainer-title">Di mana saya menemukan ini?</summary>
 				<dl class="sigap-checkin__explainer-list">
 					<div class="sigap-checkin__explainer-item">
-						<dt class="sigap-checkin__explainer-term">ID janji temu</dt>
-						<dd class="sigap-checkin__explainer-def">
-							Pengenal untuk menemukan janji temu Anda. Ada di halaman konfirmasi
-							janji temu, bagian 'Detail teknis'.
-						</dd>
-					</div>
-					<div class="sigap-checkin__explainer-item">
 						<dt class="sigap-checkin__explainer-term">Kode check-in</dt>
 						<dd class="sigap-checkin__explainer-def">
-							6 karakter yang membuka check-in janji temu Anda. Ada di bagian
-							'Detail teknis' yang sama.
+							6 karakter yang membuka check-in janji temu Anda. Ada di halaman
+							konfirmasi janji temu Anda — hanya kode ini yang Anda butuhkan,
+							tidak ada ID lain.
 						</dd>
 					</div>
 					<div class="sigap-checkin__explainer-item">
@@ -249,7 +243,6 @@
 			{/if}
 
 			<CheckinForm
-				bind:appointmentId
 				bind:checkinCode
 				{submitting}
 				errors={fieldErrors}

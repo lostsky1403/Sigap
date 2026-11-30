@@ -31,7 +31,7 @@ type BookingHandler struct {
 	audit          *audit.Service
 	limiter        *limiter.RateLimiter
 	checkinLimiter *limiter.RateLimiter // AUDIT-302: per-IP+appointment brute-force protection
-	cancelLimiter  *limiter.RateLimiter // shared with patient status lookup: 30/min/IP
+	cancelLimiter  *limiter.RateLimiter // shared per-IP code-probing budget (status lookup, cancel, check-in by code): 30/min/IP
 	queueSvc       service.QueueService
 	notify         *notification.Service
 }
@@ -51,8 +51,8 @@ func (h *BookingHandler) WithCheckinLimiter(rl *limiter.RateLimiter) *BookingHan
 // WithCancelLimiter attaches the SAME per-IP limiter the public status lookup
 // uses (30 req/min). Sharing the instance, rather than creating a second
 // limiter, means a code cannot be probed at 60 combined req/min by spreading
-// attempts across the status and cancel surfaces — the two endpoints burn the
-// same budget.
+// attempts across the status, cancel, and code-only check-in surfaces — the
+// three endpoints burn the same budget.
 func (h *BookingHandler) WithCancelLimiter(rl *limiter.RateLimiter) *BookingHandler {
 	h.cancelLimiter = rl
 	return h
@@ -440,20 +440,11 @@ func (h *BookingHandler) fireCheckInConfirmation(appointmentID, patientPhone, fa
 
 // CheckIn handles POST /api/v1/appointments/{id}/check-in (public).
 //
-// AUDIT-1004 fix: the appointment status transition is now atomic — a single
-// UPDATE with WHERE id=$1 AND checkin_code=$2 AND status='scheduled' ensures
-// that concurrent attempts cannot both succeed.  The separate SELECT+UPDATE
-// TOCTOU window is eliminated.
-//
-// AUDIT-302 fix: per-IP + per-appointment rate limiting is applied before
-// any DB work.  The composite key prevents brute-force code guessing while
-// avoiding cross-user lockout behind shared NAT.
-//
-// Error classification (information-oracle resistant):
-//   - 404: appointment does not exist
-//   - 409: appointment exists but is not in 'scheduled' state
-//   - 401: code does not match (existing scheduled appointment)
-//   - 409: atomic transition failed (lost race to concurrent request)
+// Legacy path-keyed form: the appointment id travels in the URL and the
+// check-in code in the body. Kept for back-compat; new clients use
+// CheckInByCode (POST /api/v1/appointments/check-in), which needs only the
+// 6-character code. Both funnel into runCheckIn, so the atomic transition,
+// queue generation, rollback, and finalization are identical.
 func (h *BookingHandler) CheckIn(w http.ResponseWriter, r *http.Request) {
 	// Extract appointment ID from path: POST /api/v1/appointments/{id}/check-in
 	path := r.URL.Path
@@ -496,6 +487,158 @@ func (h *BookingHandler) CheckIn(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	h.runCheckIn(w, r, id, req.CheckinCode)
+}
+
+// CheckInByCode handles POST /api/v1/appointments/check-in (public).
+//
+// Code-only check-in (P-02): the citizen supplies just the 6-character
+// check-in code — no appointment UUID to copy. Resolution follows the
+// patient-status / cancel pattern exactly: exact match first, then the
+// confusable fold (O/0, I/1) as a fallback, and an ambiguous fold fails
+// closed as "not found".
+//
+// Security — what does and does not change versus the legacy endpoint:
+//   - The code is the bearer credential, exactly as it already is for the
+//     status lookup and for cancellation, both code-only today. The code
+//     space is 32^6 ≈ 1.07e9 (the alphabet omits I, O, 0, 1) and blind
+//     guessing is bounded by the shared per-IP budget below.
+//   - Pre-resolve, the request burns the SAME per-IP limiter the status
+//     lookup and cancel share (30 req/min/IP). A code cannot be probed
+//     faster by spreading guesses across the three surfaces.
+//   - Post-resolve, the legacy per-(IP, appointment) check-in limiter
+//     (5 attempts / 5 min) still applies, keyed by the resolved id —
+//     so repeated attempts against one known appointment are bounded
+//     exactly as before.
+//   - The transition itself is unchanged: runCheckIn's single atomic
+//     UPDATE (id + canonical code + status='scheduled') still owns the
+//     scheduled→checked_in flip, so concurrent attempts cannot both win.
+//   - No ownership check is added, deliberately: check-in is bearer-code
+//     by design, like the status lookup. Cancel carries an ownership
+//     re-check because it is destructive; requiring a signed-in owner
+//     here would break anonymous bookings and the cross-device check-in
+//     this endpoint exists for (a citizen who booked while logged in
+//     must still be able to check in from a phone where they are not).
+//   - An unknown code answers 404, never 401: there is no appointment
+//     to mismatch against, so "wrong code" and "no such code" are the
+//     same answer, exactly like the status lookup and cancel.
+func (h *BookingHandler) CheckInByCode(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		CheckinCode string `json:"checkin_code"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "Format permintaan tidak valid.")
+		return
+	}
+
+	// Whitespace anywhere, not just at the ends — same tolerance as the
+	// status lookup and cancel.
+	code := strings.Join(strings.Fields(req.CheckinCode), "")
+	if code == "" {
+		writeError(w, http.StatusBadRequest, "Kode check-in wajib diisi.")
+		return
+	}
+	if len(code) > maxPatientCodeLen || !safeCodeRe.MatchString(code) {
+		writeError(w, http.StatusBadRequest, "Kode tidak valid.")
+		return
+	}
+
+	// Shared per-IP budget with the status lookup and cancel (30 req/min).
+	// Checked before any DB work: at this point there is no appointment id
+	// to scope a per-appointment key to, and the code itself is what a
+	// blind guess would iterate over.
+	if h.cancelLimiter != nil && !h.cancelLimiter.Allow(extractIP(r)) {
+		writeError(w, http.StatusTooManyRequests, "Terlalu banyak permintaan. Coba lagi nanti.")
+		return
+	}
+
+	if h.pool == nil {
+		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	// Exact match first, folded as a fallback — the same two-query strategy
+	// as the status lookup and cancel.
+	const resolveSQL = `
+		SELECT a.id, a.facility_id, a.status, a.patient_account_id, a.checkin_code
+		FROM appointments a
+		WHERE %s`
+
+	id, _, status, _, canonicalCode, err := h.resolveByCheckinCode(
+		ctx, fmt.Sprintf(resolveSQL, `upper(a.checkin_code) = upper($1)`), code)
+	if err == errAmbiguousCode {
+		writeError(w, http.StatusNotFound, "Kode tidak ditemukan.")
+		return
+	}
+	if err == pgx.ErrNoRows {
+		id, _, status, _, canonicalCode, err = h.resolveByCheckinCode(
+			ctx,
+			fmt.Sprintf(resolveSQL, `translate(upper(a.checkin_code), '01', 'OI') = translate(upper($1), '01', 'OI') LIMIT 2`),
+			code,
+		)
+		if err == errAmbiguousCode {
+			writeError(w, http.StatusNotFound, "Kode tidak ditemukan.")
+			return
+		}
+	}
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			writeError(w, http.StatusNotFound, "Kode tidak ditemukan.")
+			return
+		}
+		slog.Error("check-in by code resolve failed", "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "Gagal memproses check-in.")
+		return
+	}
+
+	// A code that resolves but is no longer check-in-able is a conflict,
+	// with the same wording the legacy endpoint produces — the citizen
+	// already holds a valid code, so the useful fact is the state.
+	if status != "scheduled" {
+		writeError(w, http.StatusConflict, "Janji temu tidak dapat check-in dengan status: "+status)
+		return
+	}
+
+	// AUDIT-302, post-resolve half: the legacy per-(IP, appointment)
+	// budget, keyed by the resolved id. The pre-resolve per-IP check
+	// bounds blind guessing; this one bounds repeated attempts against
+	// one known appointment.
+	if h.checkinLimiter != nil {
+		clientIP := router.ClientIPFromContext(r)
+		if clientIP == "" {
+			clientIP = r.RemoteAddr
+		}
+		key := "checkin:" + clientIP + ":" + id
+		if !h.checkinLimiter.Allow(key) {
+			writeError(w, http.StatusTooManyRequests, "Terlalu banyak percobaan. Coba lagi nanti.")
+			return
+		}
+	}
+
+	// The canonical (stored) code, not the citizen's spelling: a folded
+	// match ("0" typed for "O") would fail runCheckIn's exact code
+	// comparison if the typed form were passed through.
+	h.runCheckIn(w, r, id, canonicalCode)
+}
+
+// runCheckIn performs the check-in state transition for a resolved
+// appointment id + code pair, shared by the legacy path-keyed endpoint
+// (CheckIn) and the code-only endpoint (CheckInByCode).
+//
+// AUDIT-1004 fix: the appointment status transition is atomic — a single
+// UPDATE with WHERE id=$1 AND checkin_code=$2 AND status='scheduled' ensures
+// that concurrent attempts cannot both succeed. The separate SELECT+UPDATE
+// TOCTOU window is eliminated.
+//
+// Error classification (information-oracle resistant):
+//   - 404: appointment does not exist
+//   - 409: appointment exists but is not in 'scheduled' state
+//   - 401: code does not match (existing scheduled appointment, legacy path)
+//   - 409: atomic transition failed (lost race to concurrent request)
+func (h *BookingHandler) runCheckIn(w http.ResponseWriter, r *http.Request, id, code string) {
 	if h.pool == nil {
 		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
 		return
@@ -505,7 +648,7 @@ func (h *BookingHandler) CheckIn(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	// AUDIT-1004: single atomic UPDATE that validates code + status in one
-	// database round-trip.  If the row does not match all three conditions
+	// database round-trip. If the row does not match all three conditions
 	// (id, checkin_code, status='scheduled') the UPDATE touches zero rows
 	// and we classify the failure.
 	var facilityID, serviceUnitID, patientName, patientPhone string
@@ -520,13 +663,13 @@ func (h *BookingHandler) CheckIn(w http.ResponseWriter, r *http.Request) {
 		   AND status = 'scheduled'
 		 RETURNING facility_id, service_unit_id, practitioner_schedule_id,
 		           patient_display_name, patient_phone`,
-		id, req.CheckinCode,
+		id, code,
 	).Scan(&facilityID, &serviceUnitID, &practitionerScheduleID,
 		&patientName, &patientPhone)
 
 	if err != nil {
 		if err == pgx.ErrNoRows {
-			// Atomic update returned zero rows.  Classify: wrong code or
+			// Atomic update returned zero rows. Classify: wrong code or
 			// already-transitioned — but do NOT reveal which.
 			var exists bool
 			err2 := h.pool.QueryRow(ctx,
@@ -558,7 +701,7 @@ func (h *BookingHandler) CheckIn(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusInternalServerError, "Gagal memverifikasi check-in.")
 				return
 			}
-			if !strings.EqualFold(dbCode, req.CheckinCode) {
+			if !strings.EqualFold(dbCode, code) {
 				writeError(w, http.StatusUnauthorized, "Kode check-in tidak cocok.")
 				return
 			}
@@ -810,21 +953,23 @@ func (h *BookingHandler) CancelAppointment(w http.ResponseWriter, r *http.Reques
 	defer cancel()
 
 	// Exact match first, folded as a fallback — the same two-query strategy as
-	// the status lookup. SELECTing id/facility_id/status and the owner account
-	// id only; no patient data.
+	// the status lookup. SELECTing id/facility_id/status, the owner account
+	// id, and the stored check-in code; no patient data. The stored code is
+	// returned for callers that must compare against the canonical spelling
+	// (check-in by code passes it to the atomic UPDATE); cancel discards it.
 	const resolveSQL = `
-		SELECT a.id, a.facility_id, a.status, a.patient_account_id
+		SELECT a.id, a.facility_id, a.status, a.patient_account_id, a.checkin_code
 		FROM appointments a
 		WHERE %s`
 
-	id, facilityID, status, ownerAccountID, err := h.resolveByCheckinCode(
+	id, facilityID, status, ownerAccountID, _, err := h.resolveByCheckinCode(
 		ctx, fmt.Sprintf(resolveSQL, `upper(a.checkin_code) = upper($1)`), code)
 	if err == errAmbiguousCode {
 		writeError(w, http.StatusNotFound, "Kode tidak ditemukan.")
 		return
 	}
 	if err == pgx.ErrNoRows {
-		id, facilityID, status, ownerAccountID, err = h.resolveByCheckinCode(
+		id, facilityID, status, ownerAccountID, _, err = h.resolveByCheckinCode(
 			ctx,
 			fmt.Sprintf(resolveSQL, `translate(upper(a.checkin_code), '01', 'OI') = translate(upper($1), '01', 'OI') LIMIT 2`),
 			code,
@@ -916,13 +1061,13 @@ func (h *BookingHandler) CancelAppointment(w http.ResponseWriter, r *http.Reques
 }
 
 // resolveByCheckinCode runs one lookup and returns the resolved appointment's
-// id, facility id, current status, and owner account id (NULL for anonymous
-// bookings), following lookupBy's ambiguity contract (more than one canonical
-// row → errAmbiguousCode).
-func (h *BookingHandler) resolveByCheckinCode(ctx context.Context, query, code string) (id, facilityID, status string, ownerAccountID *string, err error) {
+// id, facility id, current status, owner account id (NULL for anonymous
+// bookings), and stored check-in code, following lookupBy's ambiguity
+// contract (more than one canonical row → errAmbiguousCode).
+func (h *BookingHandler) resolveByCheckinCode(ctx context.Context, query, code string) (id, facilityID, status string, ownerAccountID *string, checkinCode string, err error) {
 	rows, err := h.pool.Query(ctx, query, code)
 	if err != nil {
-		return "", "", "", nil, err
+		return "", "", "", nil, "", err
 	}
 	defer rows.Close()
 
@@ -930,24 +1075,25 @@ func (h *BookingHandler) resolveByCheckinCode(ctx context.Context, query, code s
 	for rows.Next() {
 		matched++
 		if matched > 1 {
-			return "", "", "", nil, errAmbiguousCode
+			return "", "", "", nil, "", errAmbiguousCode
 		}
-		if err := rows.Scan(&id, &facilityID, &status, &ownerAccountID); err != nil {
-			return "", "", "", nil, err
+		if err := rows.Scan(&id, &facilityID, &status, &ownerAccountID, &checkinCode); err != nil {
+			return "", "", "", nil, "", err
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return "", "", "", nil, err
+		return "", "", "", nil, "", err
 	}
 	if matched == 0 {
-		return "", "", "", nil, pgx.ErrNoRows
+		return "", "", "", nil, "", pgx.ErrNoRows
 	}
-	return id, facilityID, status, ownerAccountID, nil
+	return id, facilityID, status, ownerAccountID, checkinCode, nil
 }
 
 // PublicAppointmentsRouter dispatches public appointment endpoints.
 // POST /api/v1/appointments               → BookAppointment
 // POST /api/v1/appointments/cancel        → CancelAppointment
+// POST /api/v1/appointments/check-in      → CheckInByCode
 // POST /api/v1/appointments/{id}/check-in → CheckIn
 func (h *BookingHandler) PublicAppointmentsRouter(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
@@ -960,6 +1106,10 @@ func (h *BookingHandler) PublicAppointmentsRouter(w http.ResponseWriter, r *http
 		parts := strings.Split(strings.Trim(path, "/"), "/")
 		if len(parts) == 4 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "appointments" && parts[3] == "cancel" {
 			h.CancelAppointment(w, r)
+			return
+		}
+		if len(parts) == 4 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "appointments" && parts[3] == "check-in" {
+			h.CheckInByCode(w, r)
 			return
 		}
 		if len(parts) == 5 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "appointments" && parts[4] == "check-in" {

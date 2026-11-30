@@ -142,17 +142,15 @@ layar 4–6 memakainya kembali.
 - **Ucapkan:** "Pasien memilih fasilitas dan poli semudah memilih produk —
   tanpa kode, tanpa formulir kertas. Sistem memvalidasi kapasitas dan
   mengembalikan kode check-in seketika."
-- **Hasil diharapkan:** kartu hijau berisi kode check-in 6 karakter plus
-  referensi janji temu.
-- **Salin:** **kode check-in** dan **appointment_id**.
+- **Hasil diharapkan:** kartu hijau berisi kode check-in 6 karakter.
+- **Salin:** **kode check-in** saja — tidak ada ID lain yang perlu disalin.
 - **Jangan tunjukkan:** respons JSON mentah, header dev, UUID yang diketik manual.
 
 ### Layar 3 — Check-in pasien
 
 - **URL:** gunakan tautan "→ Check-In sekarang" pada kartu sukses (atau
   <http://localhost:5173/appointments/check-in> lalu tempel kodenya).
-- **Lakukan:** pastikan kedua kolom terisi otomatis (ID janji temu + kode);
-  klik **Check-In**.
+- **Lakukan:** pastikan kolom kode terisi otomatis; klik **Check-In**.
 - **Ucapkan:** "Di pintu masuk, pasien cukup satu kode untuk check-in dan
   mendapat nomor antrean yang adil dengan estimasi tunggu yang jujur."
 - **Hasil diharapkan:** panel sukses: nomor antrean `RSK-000x`, estimasi tunggu
