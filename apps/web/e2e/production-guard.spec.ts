@@ -19,9 +19,9 @@ test.describe('production E2E target guard', () => {
 		for (const target of [
 			`${PRODUCTION_ORIGIN}/`,
 			`${PRODUCTION_ORIGIN}/admin/queues`,
-			'sigap.chaerulchalik.web.id',
-			'http://sigap.chaerulchalik.web.id',
-			'https://sigap.chaerulchalik.web.id:443/admin'
+			'sigap.chaerul.tech',
+			'http://sigap.chaerul.tech',
+			'https://sigap.chaerul.tech:443/admin'
 		]) {
 			expect(() => assertLocalTarget(target), `${target} must be rejected`).toThrow(ProductionTargetError);
 		}
@@ -38,11 +38,11 @@ test.describe('production E2E target guard', () => {
 			// WHATWG URL parser's host normalisation. Each is a way a host can
 			// LOOK local without being it, so each pins a class of bypass rather
 			// than a single string.
-			'https://sigap.chaerulchalik.web.id.', // trailing dot: a distinct host
+			'https://sigap.chaerul.tech.', // trailing dot: a distinct host
 			'http://localhost.:4173', // trailing dot keeps the dot in the host
 			'http://localhost%2Eevil.test:4173', // %2E decodes to a dot
 			'http://localhost@evil.test:4173', // userinfo, host is evil.test
-			'http://evil.test@sigap.chaerulchalik.web.id', // userinfo, host is prod
+			'http://evil.test@sigap.chaerul.tech', // userinfo, host is prod
 			'http://[::ffff:127.0.0.1]:4173', // IPv4-mapped IPv6 is not the allow-list form
 			'http://127.0.0.1.evil.test', // local prefix, evil suffix
 			'//evil.test', // protocol-relative
@@ -84,6 +84,6 @@ test.describe('production E2E target guard', () => {
 	test('the active Playwright baseURL is local', async ({ baseURL }) => {
 		expect(baseURL).toBeTruthy();
 		expect(() => assertLocalTarget(baseURL as string)).not.toThrow();
-		expect(baseURL).not.toContain('chaerulchalik');
+		expect(baseURL).not.toContain('chaerul.tech');
 	});
 });

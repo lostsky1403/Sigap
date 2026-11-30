@@ -940,7 +940,7 @@ test.describe('the transactions stay local', () => {
 		expect(requested.length, 'the pages must actually have made requests').toBeGreaterThan(0);
 		for (const url of requested) {
 			expect(url, `${url} must stay on the local origin`).toContain(host);
-			expect(url, `${url} must not reach production`).not.toContain('chaerulchalik');
+			expect(url, `${url} must not reach production`).not.toContain('chaerul.tech');
 		}
 	});
 });

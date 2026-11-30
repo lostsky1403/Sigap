@@ -185,13 +185,13 @@ services:
       # HTTP entrypoint: redirect to HTTPS (global entrypoint redirect already
       # exists, this makes it explicit + lets ACME HTTP-01 complete).
       traefik.http.routers.sigap-web.entrypoints: ${EDGE_ENTRYPOINT_WEB:-web}
-      traefik.http.routers.sigap-web.rule: Host(`${SIGAP_PUBLIC_HOST:-sigap.chaerulchalik.web.id}`)
+      traefik.http.routers.sigap-web.rule: Host(`${SIGAP_PUBLIC_HOST:-sigap.chaerul.tech}`)
       traefik.http.routers.sigap-web.middlewares: sigap-web-redirect-https
       traefik.http.routers.sigap-web.service: sigap-web
       # HTTPS entrypoint: TLS terminated by the edge, certificate obtained
       # automatically through the existing ACME resolver.
       traefik.http.routers.sigap-web-secure.entrypoints: ${EDGE_ENTRYPOINT_SECURE:-websecure}
-      traefik.http.routers.sigap-web-secure.rule: Host(`${SIGAP_PUBLIC_HOST:-sigap.chaerulchalik.web.id}`)
+      traefik.http.routers.sigap-web-secure.rule: Host(`${SIGAP_PUBLIC_HOST:-sigap.chaerul.tech}`)
       traefik.http.routers.sigap-web-secure.service: sigap-web
       traefik.http.routers.sigap-web-secure.tls: "true"
       traefik.http.routers.sigap-web-secure.tls.certresolver: ${EDGE_CERT_RESOLVER:-main-resolver}
