@@ -138,14 +138,19 @@ func TestRegionalScenarios_CitizenCrossOrgDiscoveryAndBooking(t *testing.T) {
 	}
 
 	// --- Booking: a citizen discovers facA and books at that chosen facility.
+	// P-03: booking needs a schedule — seed one (tomorrow WIB, 09:00–12:00)
+	// and book on its grid at 10:00 WIB.
+	schedA := uuid.NewString()
+	date, aptTimeStr := tomorrowSlot()
+	seedOrgSchedule(ctx, pool, schedA, facA, suA, date)
 	bh := NewBookingHandler(pool, nil)
-	aptTime := time.Now().UTC().Add(24 * time.Hour)
 	booking := map[string]any{
-		"facility_id":          facA,
-		"service_unit_id":      suA,
-		"patient_display_name": "Budi Warga",
-		"patient_phone":        "081234567890",
-		"appointment_time":     aptTime.Format(time.RFC3339),
+		"facility_id":              facA,
+		"service_unit_id":          suA,
+		"practitioner_schedule_id": schedA,
+		"patient_display_name":     "Budi Warga",
+		"patient_phone":            "081234567890",
+		"appointment_time":         aptTimeStr,
 	}
 	raw, _ := json.Marshal(booking)
 	reqB := httptest.NewRequest(http.MethodPost, "/api/v1/appointments", bytes.NewReader(raw))
@@ -292,4 +297,3 @@ func TestRegionalScenarios_MultiFacilityWibMidnightQueueSequence(t *testing.T) {
 		t.Fatalf("operator-A list date=2026-11-08: got %v want %v", gotOpANov8, wantOpANov8)
 	}
 }
-

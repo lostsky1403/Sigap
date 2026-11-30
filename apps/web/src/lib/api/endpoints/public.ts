@@ -3,6 +3,7 @@ import type {
 	BookAppointmentResult,
 	CheckInResult,
 	PatientStatus,
+	PublicAvailability,
 	PublicFacility,
 	PublicServiceUnit,
 	QueueGenerateResult,
@@ -35,6 +36,28 @@ export function listPublicServiceUnits(
 	return apiFetchList<PublicServiceUnit>('/api/v1/public/service-units', {
 		signal,
 		query: { facility_id: facilityId }
+	});
+}
+
+/**
+ * Bookable slots for one facility + service unit on one WIB service day
+ * (P-03).
+ *
+ * `date` is a WIB calendar day ("YYYY-MM-DD"); the backend defaults it to
+ * today in WIB when omitted, but the booking page always passes the date
+ * the citizen picked, so the default is never load-bearing here. An empty
+ * `slots` array means the service is closed that day — the page shows the
+ * closed-day message from it, it is not an error to retry.
+ */
+export function listPublicSchedules(
+	facilityId: string,
+	serviceUnitId: string,
+	date: string,
+	signal?: AbortSignal
+): Promise<ApiResult<PublicAvailability>> {
+	return apiFetch<PublicAvailability>('/api/v1/public/schedules', {
+		signal,
+		query: { facility_id: facilityId, service_unit_id: serviceUnitId, date }
 	});
 }
 

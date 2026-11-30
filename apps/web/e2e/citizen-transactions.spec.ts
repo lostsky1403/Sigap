@@ -81,23 +81,68 @@ async function readServiceUnits(
 	return body.data ?? [];
 }
 
-/**
- * A datetime-local value in the future, formatted as the control expects.
- *
- * The control yields a zoneless local string (`YYYY-MM-DDTHH:mm`), so this
- * builds one rather than reusing an ISO string with a Z, which the control
- * would reject. Two days out so the booking cannot race the clock, and the
- * minute is fixed to avoid landing on a boundary the backend treats as
- * closed.
- */
-function futureLocalDateTime(): string {
-	const when = new Date();
-	when.setDate(when.getDate() + 2);
-	when.setHours(9, 30, 0, 0);
+interface WireSlot {
+	start_time: string;
+	end_time: string;
+	capacity: number;
+	booked: number;
+	remaining: number;
+	available: boolean;
+	schedule_id: string;
+}
+
+async function readAvailability(
+	page: Page,
+	facilityId: string,
+	serviceUnitId: string,
+	date: string
+): Promise<WireSlot[]> {
+	const response = await page.request.get(
+		`/api/v1/public/schedules?facility_id=${facilityId}&service_unit_id=${serviceUnitId}&date=${date}`
+	);
+	expect(response.status(), 'the availability endpoint must answer').toBe(200);
+	const body = (await response.json()) as {
+		success: boolean;
+		data: { slots: WireSlot[] } | null;
+	};
+	expect(body.success).toBe(true);
+	return body.data?.slots ?? [];
+}
+
+/** A local `YYYY-MM-DD`, the shape the date input and the API both take. */
+function formatLocalDate(when: Date): string {
 	const pad = (n: number) => String(n).padStart(2, '0');
-	return (
-		`${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())}` +
-		`T${pad(when.getHours())}:${pad(when.getMinutes())}`
+	return `${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())}`;
+}
+
+/**
+ * Picks the first available slot in the next 7 days and fills the booking
+ * form's date + slot for it.
+ *
+ * P-03: booking requires a slot from the schedule, so the spec probes
+ * availability instead of inventing a time — the seed data decides which
+ * dates are open, not the test. A time the test invents would 400 against a
+ * schedule it never read, and the failure would point at the form when the
+ * real cause is a date with no schedule.
+ */
+async function fillSlot(page: Page, facilityId: string, serviceUnitId: string) {
+	for (let offset = 1; offset <= 7; offset++) {
+		const when = new Date();
+		when.setDate(when.getDate() + offset);
+		const date = formatLocalDate(when);
+		const slots = await readAvailability(page, facilityId, serviceUnitId, date);
+		const slot = slots.find((candidate) => candidate.available);
+		if (!slot) continue;
+		await page.locator('#sigap-booking-slot_date').fill(date);
+		await page
+			.getByRole('radio', {
+				name: new RegExp(`^${slot.start_time.replace(':', '\\.')}`)
+			})
+			.click();
+		return;
+	}
+	throw new Error(
+		`no available slot in the next 7 days for facility ${facilityId} unit ${serviceUnitId}`
 	);
 }
 
@@ -251,8 +296,8 @@ test.describe('A. booking', () => {
 		await expect(unitSelect.locator('option')).toHaveCount(units.length + 1, SETTLE);
 		await unitSelect.selectOption(units[0].id);
 
-		// Step 3: a future time and the patient's details.
-		await page.locator('#sigap-booking-appointment_time').fill(futureLocalDateTime());
+		// Step 3: a real slot from the schedule, and the patient's details.
+		await fillSlot(page, chosen!.id, units[0].id);
 		await page.locator('#sigap-booking-patient_display_name').fill('Siti Rahayu');
 		await page.locator('#sigap-booking-patient_phone').fill(uniquePhone());
 
@@ -299,7 +344,7 @@ test.describe('A. booking', () => {
 		await page.goto(`/appointments/new?facility_id=${journey.facilityId}`);
 		const units = await readServiceUnits(page, journey.facilityId);
 		await page.locator('#sigap-booking-service_unit_id').selectOption(units[0].id);
-		await page.locator('#sigap-booking-appointment_time').fill(futureLocalDateTime());
+		await fillSlot(page, journey.facilityId, units[0].id);
 		await page.locator('#sigap-booking-patient_display_name').fill('Dewi Lestari');
 		await page.locator('#sigap-booking-patient_phone').fill(uniquePhone());
 		await page.getByRole('button', { name: /Konfirmasi janji temu/ }).click();
@@ -399,7 +444,7 @@ test.describe('B. check-in', () => {
 		await page.goto(`/appointments/new?facility_id=${journey.facilityId}`);
 		const units = await readServiceUnits(page, journey.facilityId);
 		await page.locator('#sigap-booking-service_unit_id').selectOption(units[0].id);
-		await page.locator('#sigap-booking-appointment_time').fill(futureLocalDateTime());
+		await fillSlot(page, journey.facilityId, units[0].id);
 		await page.locator('#sigap-booking-patient_display_name').fill('Andi Pratama');
 		await page.locator('#sigap-booking-patient_phone').fill(uniquePhone());
 		await page.getByRole('button', { name: /Konfirmasi janji temu/ }).click();

@@ -559,6 +559,99 @@ test.describe('T-3B5-02 appointment status mutation', () => {
 		expect(response.ok(), `${from} -> ${to} must be a legal step`).toBe(true);
 	}
 
+	/** A local `YYYY-MM-DD`, the shape the availability API takes for `date`. */
+	function formatLocalDate(when: Date): string {
+		const pad = (n: number) => String(n).padStart(2, '0');
+		return `${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())}`;
+	}
+
+	interface WireSlot {
+		start_time: string;
+		end_time: string;
+		capacity: number;
+		booked: number;
+		remaining: number;
+		available: boolean;
+		schedule_id: string;
+	}
+
+	/**
+	 * Finds a bookable slot for one (facility, unit) pair.
+	 *
+	 * P-03: booking requires a schedule, so the helper probes the PUBLIC
+	 * availability endpoint over the next 7 days instead of inventing a time.
+	 * A demo facility answers 404 there (its rows are not public), so the
+	 * fallback reads the ADMIN schedule list — a schedule.read, which every
+	 * actor that reaches this helper holds (super_admin, facility_admin, and
+	 * the capability-refusal operator alike). That is a read, not the
+	 * schedule-manage coupling the comment on bookAppointment warns about:
+	 * no mutation permission is needed to discover the row, and the booking
+	 * itself still travels the ungated public endpoint.
+	 *
+	 * Slot times are WIB wall clock. The returned `appointmentTime` is the
+	 * slot's actual start converted to UTC ISO, which is what the backend
+	 * parses.
+	 */
+	async function findBookableSlot(
+		page: Page,
+		facilityId: string,
+		serviceUnitId: string
+	): Promise<{ scheduleId: string; appointmentTime: string } | null> {
+		for (let offset = 1; offset <= 7; offset++) {
+			const when = new Date();
+			when.setDate(when.getDate() + offset);
+			const date = formatLocalDate(when);
+			const response = await page.request.get(
+				`/api/v1/public/schedules?facility_id=${facilityId}&service_unit_id=${serviceUnitId}&date=${date}`
+			);
+			if (!response.ok()) continue;
+			const body = (await response.json()) as {
+				success: boolean;
+				data: { slots: WireSlot[] } | null;
+			};
+			const slot = (body.data?.slots ?? []).find((candidate) => candidate.available);
+			if (!slot) continue;
+			return {
+				scheduleId: slot.schedule_id,
+				appointmentTime: new Date(
+					`${date}T${slot.start_time.slice(0, 5)}:00+07:00`
+				).toISOString()
+			};
+		}
+
+		const listed = await page.request.get('/api/v1/admin/schedules');
+		if (!listed.ok()) return null;
+		const rows = (await listed.json()).data as Array<{
+			id: string;
+			facility_id: string;
+			service_unit_id: string;
+			schedule_date: string;
+			start_time: string;
+			is_active: boolean;
+		}>;
+		const today = formatLocalDate(new Date());
+		const row = rows
+			.filter(
+				(candidate) =>
+					candidate.is_active &&
+					candidate.facility_id === facilityId &&
+					candidate.service_unit_id === serviceUnitId &&
+					candidate.schedule_date >= today
+			)
+			.sort(
+				(a, b) =>
+					a.schedule_date.localeCompare(b.schedule_date) ||
+					a.start_time.localeCompare(b.start_time)
+			)[0];
+		if (!row) return null;
+		return {
+			scheduleId: row.id,
+			appointmentTime: new Date(
+				`${row.schedule_date}T${row.start_time.slice(0, 5)}:00+07:00`
+			).toISOString()
+		};
+	}
+
 	/**
 	 * Books a REAL appointment and returns the row the backend actually created.
 	 *
@@ -576,7 +669,10 @@ test.describe('T-3B5-02 appointment status mutation', () => {
 	 *
 	 * The wire keys are the backend's, verified against
 	 * `BookAppointmentRequest` in booking.go — the name is
-	 * `patient_display_name`, not `patient_name`.
+	 * `patient_display_name`, not `patient_name`. Since P-03 the booking also
+	 * carries `practitioner_schedule_id`: the server refuses a schedule-less
+	 * booking, so the helper finds a real slot first (see findBookableSlot)
+	 * instead of inventing a time.
 	 */
 	async function bookAppointment(page: Page, name: string) {
 		// The facility is discovered from the actor's OWN READ SCOPE, joined with
@@ -626,22 +722,40 @@ test.describe('T-3B5-02 appointment status mutation', () => {
 				serviceUnits.length
 			})`
 		).toBeGreaterThan(0);
-		const { facility, unit } = bookable[0];
-		expect(unit, 'the chosen facility must expose a service unit').toBeTruthy();
+		// P-03: a booking needs a schedule. Probe each bookable pair in turn —
+		// the first pair with an available slot wins — rather than inventing a
+		// time the backend would refuse. The pair that supplied the slot is
+		// the pair the booking is posted against.
+		let chosenPair: (typeof bookable)[number] | null = null;
+		let slot: { scheduleId: string; appointmentTime: string } | null = null;
+		for (const candidate of bookable) {
+			const found = await findBookableSlot(page, candidate.facility.id, candidate.unit!.id);
+			if (!found) continue;
+			chosenPair = candidate;
+			slot = found;
+			break;
+		}
+		expect(
+			slot,
+			'at least one bookable facility+unit must have an available slot in the next 7 days ' +
+				'(or a schedule row this actor can read)'
+		).toBeTruthy();
+		const { facility, unit } = chosenPair!;
 
 		const response = await page.request.post('/api/v1/appointments', {
 			data: {
 				facility_id: facility.id,
 				service_unit_id: unit!.id,
+				practitioner_schedule_id: slot!.scheduleId,
 				patient_display_name: name,
 				// A FRESH phone per booking, not a fixed one. The API allows three
 				// bookings per phone per day, so a shared literal would make the
 				// fourth booking in this file fail with a 429 that has nothing to
 				// do with mutation wiring. See `nextPhone`.
 				patient_phone: nextPhone(),
-				// A time far enough ahead that a same-day schedule rule cannot
-				// refuse the booking for an unrelated reason.
-				appointment_time: '2026-12-01T09:00:00Z'
+				// The slot's actual start (a WIB wall-clock time, converted to
+				// UTC ISO), not an invented time.
+				appointment_time: slot!.appointmentTime
 			}
 		});
 		expect(

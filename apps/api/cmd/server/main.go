@@ -21,9 +21,9 @@ import (
 	"github.com/sigap/sigap/apps/api/internal/events"
 	"github.com/sigap/sigap/apps/api/internal/grpc"
 	"github.com/sigap/sigap/apps/api/internal/handler"
-	"github.com/sigap/sigap/apps/api/internal/migrate"
 	"github.com/sigap/sigap/apps/api/internal/identity"
 	"github.com/sigap/sigap/apps/api/internal/limiter"
+	"github.com/sigap/sigap/apps/api/internal/migrate"
 	"github.com/sigap/sigap/apps/api/internal/notification"
 	"github.com/sigap/sigap/apps/api/internal/router"
 	"github.com/sigap/sigap/apps/api/internal/service"
@@ -128,6 +128,24 @@ func registerAdminRoutes(mux *http.ServeMux, adminH *handler.AdminHandler) {
 	})
 }
 
+// registerPublicCatalogRoutes registers every /api/v1/public route on the mux.
+//
+// It is a named function rather than inline registration in main() for the
+// same reason registerAdminRoutes is: a test cannot reach a statement buried
+// inside main(). P-03 proved the cost of that: the schedules route was
+// registered on the mux but missing from the router Registry, so
+// DenyByDefault answered it 401 — and no test caught it, because
+// availability_test.go exercised the handler directly, without the
+// middleware, and no test asserted mux ⊆ Registry. The routing test in
+// public_catalog_routing_test.go asserts against this real registration.
+func registerPublicCatalogRoutes(mux *http.ServeMux, catalogH *handler.CatalogHandler) {
+	mux.HandleFunc("/api/v1/public/facilities", enableCORS(catalogH.ListPublicFacilities))
+	mux.HandleFunc("/api/v1/public/service-units", enableCORS(catalogH.ListPublicServiceUnits))
+	// P-03: public slot availability for the booking flow — same
+	// no-auth, minimal-fields contract as the rest of the catalog.
+	mux.HandleFunc("/api/v1/public/schedules", enableCORS(catalogH.ListPublicSchedules))
+}
+
 // main wires the production-ready (for scaffold) queue endpoint with
 // early anti-spam rate limiting + service layer.
 // The real heavy logic will be delegated to the Rust gRPC engine in later phases.
@@ -230,8 +248,8 @@ func main() {
 	if dbPool != nil && strings.EqualFold(os.Getenv("SIGAP_AUTO_MIGRATE"), "true") {
 		migDir, err := migrate.MigrateDir()
 		if err != nil {
-		slog.Error("migration directory not found", "err", err)
-		os.Exit(1)
+			slog.Error("migration directory not found", "err", err)
+			os.Exit(1)
 		}
 		applied, err := migrate.Run(context.Background(), dbPool, migDir)
 		if err != nil {
@@ -378,9 +396,7 @@ func main() {
 	// Public catalog endpoints: no auth required; return minimal fields for
 	// the patient booking flow (AUDIT-1801).
 	if dbPool != nil {
-		catalogH := handler.NewCatalogHandler(dbPool)
-		mux.HandleFunc("/api/v1/public/facilities", enableCORS(catalogH.ListPublicFacilities))
-		mux.HandleFunc("/api/v1/public/service-units", enableCORS(catalogH.ListPublicServiceUnits))
+		registerPublicCatalogRoutes(mux, handler.NewCatalogHandler(dbPool))
 		slog.Info("public catalog routes registered")
 	}
 
@@ -455,7 +471,7 @@ func main() {
 		})
 	}
 	handler := router.SecurityHeaders(router.TrustedProxy(router.DenyByDefault(auth.Middleware(provider)(injectAudit(identity.RequirePermission(mux))))))
-	handler = router.LimitRequestBody(256<<10)(handler) // AUDIT-1001: 256KB max request body
+	handler = router.LimitRequestBody(256 << 10)(handler) // AUDIT-1001: 256KB max request body
 	handler = identity.RequestIDMiddleware(handler)
 
 	// AUDIT-1001: configured http.Server with timeouts to prevent

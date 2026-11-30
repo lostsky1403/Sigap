@@ -20,11 +20,11 @@ import (
 
 func TestBookAppointment_NilPool_Returns500(t *testing.T) {
 	reqBody := map[string]any{
-		"facility_id":        "550e8400-e29b-41d4-a716-446655440000",
-		"service_unit_id":    "550e8400-e29b-41d4-a716-446655440001",
+		"facility_id":          "550e8400-e29b-41d4-a716-446655440000",
+		"service_unit_id":      "550e8400-e29b-41d4-a716-446655440001",
 		"patient_display_name": "Andi",
-		"patient_phone":      "081234567890",
-		"appointment_time":   "2026-12-31T10:00:00Z",
+		"patient_phone":        "081234567890",
+		"appointment_time":     "2026-12-31T10:00:00Z",
 	}
 	b, _ := json.Marshal(reqBody)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/appointments", bytes.NewReader(b))
@@ -101,11 +101,12 @@ func TestValidateBookAppointment(t *testing.T) {
 		{"invalid_facility_id", BookAppointmentRequest{FacilityID: "not-a-uuid", ServiceUnitID: "550e8400-e29b-41d4-a716-446655440000", PatientDisplayName: "Andi", PatientPhone: "081234567890", AppointmentTime: "2026-01-01T00:00:00Z"}, true},
 		{"invalid_service_unit_id", BookAppointmentRequest{FacilityID: "550e8400-e29b-41d4-a716-446655440000", ServiceUnitID: "bad", PatientDisplayName: "Andi", PatientPhone: "081234567890", AppointmentTime: "2026-01-01T00:00:00Z"}, true},
 		{"invalid_schedule_id", BookAppointmentRequest{FacilityID: "550e8400-e29b-41d4-a716-446655440000", ServiceUnitID: "550e8400-e29b-41d4-a716-446655440001", PractitionerScheduleID: "bad", PatientDisplayName: "Andi", PatientPhone: "081234567890", AppointmentTime: "2026-01-01T00:00:00Z"}, true},
-		{"empty_name", BookAppointmentRequest{FacilityID: "550e8400-e29b-41d4-a716-446655440000", ServiceUnitID: "550e8400-e29b-41d4-a716-446655440001", PatientDisplayName: "", PatientPhone: "081234567890", AppointmentTime: "2026-01-01T00:00:00Z"}, true},
-		{"long_name", BookAppointmentRequest{FacilityID: "550e8400-e29b-41d4-a716-446655440000", ServiceUnitID: "550e8400-e29b-41d4-a716-446655440001", PatientDisplayName: strings.Repeat("a", 101), PatientPhone: "081234567890", AppointmentTime: "2026-01-01T00:00:00Z"}, true},
-		{"short_phone", BookAppointmentRequest{FacilityID: "550e8400-e29b-41d4-a716-446655440000", ServiceUnitID: "550e8400-e29b-41d4-a716-446655440001", PatientDisplayName: "Andi", PatientPhone: "0812", AppointmentTime: "2026-01-01T00:00:00Z"}, true},
-		{"empty_appointment_time", BookAppointmentRequest{FacilityID: "550e8400-e29b-41d4-a716-446655440000", ServiceUnitID: "550e8400-e29b-41d4-a716-446655440001", PatientDisplayName: "Andi", PatientPhone: "081234567890", AppointmentTime: ""}, true},
-		{"valid", BookAppointmentRequest{FacilityID: "550e8400-e29b-41d4-a716-446655440000", ServiceUnitID: "550e8400-e29b-41d4-a716-446655440001", PatientDisplayName: "Andi", PatientPhone: "081234567890", AppointmentTime: "2026-01-01T00:00:00Z"}, false},
+		{"missing_schedule_id", BookAppointmentRequest{FacilityID: "550e8400-e29b-41d4-a716-446655440000", ServiceUnitID: "550e8400-e29b-41d4-a716-446655440001", PatientDisplayName: "Andi", PatientPhone: "081234567890", AppointmentTime: "2026-01-01T00:00:00Z"}, true},
+		{"empty_name", BookAppointmentRequest{FacilityID: "550e8400-e29b-41d4-a716-446655440000", ServiceUnitID: "550e8400-e29b-41d4-a716-446655440001", PractitionerScheduleID: "550e8400-e29b-41d4-a716-446655440002", PatientDisplayName: "", PatientPhone: "081234567890", AppointmentTime: "2026-01-01T00:00:00Z"}, true},
+		{"long_name", BookAppointmentRequest{FacilityID: "550e8400-e29b-41d4-a716-446655440000", ServiceUnitID: "550e8400-e29b-41d4-a716-446655440001", PractitionerScheduleID: "550e8400-e29b-41d4-a716-446655440002", PatientDisplayName: strings.Repeat("a", 101), PatientPhone: "081234567890", AppointmentTime: "2026-01-01T00:00:00Z"}, true},
+		{"short_phone", BookAppointmentRequest{FacilityID: "550e8400-e29b-41d4-a716-446655440000", ServiceUnitID: "550e8400-e29b-41d4-a716-446655440001", PractitionerScheduleID: "550e8400-e29b-41d4-a716-446655440002", PatientDisplayName: "Andi", PatientPhone: "0812", AppointmentTime: "2026-01-01T00:00:00Z"}, true},
+		{"empty_appointment_time", BookAppointmentRequest{FacilityID: "550e8400-e29b-41d4-a716-446655440000", ServiceUnitID: "550e8400-e29b-41d4-a716-446655440001", PractitionerScheduleID: "550e8400-e29b-41d4-a716-446655440002", PatientDisplayName: "Andi", PatientPhone: "081234567890", AppointmentTime: ""}, true},
+		{"valid", BookAppointmentRequest{FacilityID: "550e8400-e29b-41d4-a716-446655440000", ServiceUnitID: "550e8400-e29b-41d4-a716-446655440001", PractitionerScheduleID: "550e8400-e29b-41d4-a716-446655440002", PatientDisplayName: "Andi", PatientPhone: "081234567890", AppointmentTime: "2026-01-01T00:00:00Z"}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

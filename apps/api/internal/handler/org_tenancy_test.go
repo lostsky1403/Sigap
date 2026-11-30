@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -72,6 +73,32 @@ func seedOrgServiceUnit(ctx context.Context, pool *pgxpool.Pool, id, facilityID,
 		 VALUES ($1, $2, $3, $4, '', true)`, id, facilityID, name, code); err != nil {
 		panic(err)
 	}
+}
+
+// seedOrgSchedule inserts one practitioner schedule row for a facility+unit
+// on a WIB date: 09:00–12:00, 30-minute slots, capacity 3 per slot — the
+// same shape as the demo seed. No practitioner: the admin UI creates
+// schedules without one (P-12 owns the practitioner catalog), and the slot
+// model (P-03) is per unit, not per practitioner.
+func seedOrgSchedule(ctx context.Context, pool *pgxpool.Pool, id, facilityID, unitID, date string) {
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO practitioner_schedules (id, facility_id, practitioner_id, service_unit_id,
+		        schedule_date, start_time, end_time, slot_minutes, capacity_per_slot, is_active)
+		 VALUES ($1, $2, NULL, $3, $4, '09:00', '12:00', 30, 3, true)
+		 ON CONFLICT (id) DO NOTHING`, id, facilityID, unitID, date); err != nil {
+		panic(err)
+	}
+}
+
+// tomorrowSlot returns tomorrow (WIB) at 10:00 WIB as an RFC3339 string plus
+// the WIB date string. 10:00 sits on the seedOrgSchedule grid (09:00–12:00,
+// 30 minutes), so a booking at this instant passes the P-03 window and
+// grid validation. Deriving both values from one base keeps the date and
+// the instant from ever disagreeing across the WIB midnight boundary.
+func tomorrowSlot() (date, rfc3339 string) {
+	wib := time.Now().In(serviceDayWIB).AddDate(0, 0, 1)
+	at := time.Date(wib.Year(), wib.Month(), wib.Day(), 10, 0, 0, 0, serviceDayWIB)
+	return at.Format("2006-01-02"), at.Format(time.RFC3339)
 }
 
 // seedOrgScopedRole grants appUserID a named role scoped to orgID (facility_id

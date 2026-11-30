@@ -41,6 +41,66 @@ async function gotoHydrated(page: Page, path: string) {
 	);
 }
 
+interface WireSlot {
+	start_time: string;
+	end_time: string;
+	capacity: number;
+	booked: number;
+	remaining: number;
+	available: boolean;
+	schedule_id: string;
+}
+
+async function readAvailability(
+	page: Page,
+	facilityId: string,
+	serviceUnitId: string,
+	date: string
+): Promise<WireSlot[]> {
+	const response = await page.request.get(
+		`/api/v1/public/schedules?facility_id=${facilityId}&service_unit_id=${serviceUnitId}&date=${date}`
+	);
+	expect(response.status(), 'the availability endpoint must answer').toBe(200);
+	const body = (await response.json()) as {
+		success: boolean;
+		data: { slots: WireSlot[] } | null;
+	};
+	expect(body.success).toBe(true);
+	return body.data?.slots ?? [];
+}
+
+/** A local `YYYY-MM-DD`, the shape the date input and the API both take. */
+function formatLocalDate(when: Date): string {
+	const pad = (n: number) => String(n).padStart(2, '0');
+	return `${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())}`;
+}
+
+/**
+ * Picks the first available slot in the next 7 days and fills the booking
+ * form's date + slot for it. P-03: booking requires a slot from the schedule,
+ * so the spec probes availability instead of inventing a time.
+ */
+async function fillSlot(page: Page, facilityId: string, serviceUnitId: string) {
+	for (let offset = 1; offset <= 7; offset++) {
+		const when = new Date();
+		when.setDate(when.getDate() + offset);
+		const date = formatLocalDate(when);
+		const slots = await readAvailability(page, facilityId, serviceUnitId, date);
+		const slot = slots.find((candidate) => candidate.available);
+		if (!slot) continue;
+		await page.locator('#sigap-booking-slot_date').fill(date);
+		await page
+			.getByRole('radio', {
+				name: new RegExp(`^${slot.start_time.replace(':', '\\.')}`)
+			})
+			.click();
+		return;
+	}
+	throw new Error(
+		`no available slot in the next 7 days for facility ${facilityId} unit ${serviceUnitId}`
+	);
+}
+
 /** Books through the UI and returns the code the confirmation actually shows. */
 async function book(page: Page) {
 	await gotoHydrated(page, '/appointments/new');
@@ -49,12 +109,10 @@ async function book(page: Page) {
 	await page.waitForSelector('#sigap-booking-service_unit_id:not([disabled])', SETTLE);
 	await page.selectOption('#sigap-booking-service_unit_id', { index: 1 });
 
-	const when = new Date();
-	when.setUTCDate(when.getUTCDate() + 7);
-	const local = `${when.getUTCFullYear()}-${String(when.getUTCMonth() + 1).padStart(2, '0')}-${String(
-		when.getUTCDate()
-	).padStart(2, '0')}T09:00`;
-	await page.locator('input[type="datetime-local"]').fill(local);
+	const facilityId = await page.locator('#sigap-booking-facility_id').inputValue();
+	const serviceUnitId = await page.locator('#sigap-booking-service_unit_id').inputValue();
+	await fillSlot(page, facilityId, serviceUnitId);
+
 	await page.locator('input[type="text"]').first().fill('Uji Status Warga');
 	await page.locator('input[type="tel"]').first().fill('0817' + Date.now().toString().slice(-8));
 

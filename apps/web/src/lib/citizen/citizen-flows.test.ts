@@ -77,6 +77,19 @@ const UNITS = [
 /** A timestamp far enough ahead that a slow test cannot cross it. */
 const FUTURE = '2099-06-01T10:00';
 
+/** The schedule row the mocked availability endpoint reports slots for. */
+const SCHEDULE_ID = 'cccccccc-3333-4333-8333-333333333333';
+
+/** Six 30-minute slots, 09:00-12:00, as the mocked availability endpoint returns them. */
+const SLOTS = [
+	{ start_time: '09:00', end_time: '09:30', capacity: 3, booked: 1, remaining: 2, available: true, schedule_id: SCHEDULE_ID },
+	{ start_time: '09:30', end_time: '10:00', capacity: 3, booked: 0, remaining: 3, available: true, schedule_id: SCHEDULE_ID },
+	{ start_time: '10:00', end_time: '10:30', capacity: 3, booked: 1, remaining: 2, available: true, schedule_id: SCHEDULE_ID },
+	{ start_time: '10:30', end_time: '11:00', capacity: 3, booked: 0, remaining: 3, available: true, schedule_id: SCHEDULE_ID },
+	{ start_time: '11:00', end_time: '11:30', capacity: 3, booked: 0, remaining: 3, available: true, schedule_id: SCHEDULE_ID },
+	{ start_time: '11:30', end_time: '12:00', capacity: 3, booked: 0, remaining: 3, available: true, schedule_id: SCHEDULE_ID }
+];
+
 function jsonResponse(body: unknown, status = 200): Response {
 	return new Response(`${JSON.stringify(body)}\n`, {
 		status,
@@ -107,6 +120,17 @@ const defaultHandler = (url: string) => {
 	if (url.includes('/public/service-units')) {
 		return jsonResponse({ success: true, data: UNITS });
 	}
+	if (url.includes('/public/schedules')) {
+		return jsonResponse({
+			success: true,
+			data: {
+				facility_id: FACILITIES[0].id,
+				service_unit_id: UNITS[0].id,
+				date: '2099-06-01',
+				slots: SLOTS
+			}
+		});
+	}
 	throw new Error(`unexpected request: ${url}`);
 };
 
@@ -133,9 +157,14 @@ function labelled(name: string): HTMLElement {
 
 const facilityField = () => labelled('Fasilitas') as HTMLSelectElement;
 const serviceField = () => labelled('Layanan') as HTMLSelectElement;
-const timeField = () => labelled('Waktu janji temu') as HTMLInputElement;
+const dateField = () => labelled('Tanggal kunjungan') as HTMLInputElement;
 const nameField = () => labelled('Nama pasien') as HTMLInputElement;
 const phoneField = () => labelled('Nomor telepon') as HTMLInputElement;
+/** The radio for one slot, found by its start time ("10.00"). Anchored: the
+ * accessible name starts with the start time, so "09.30–10.00" must not
+ * match a query for "10.00". */
+const slotRadio = (time: string) =>
+	screen.getByRole('radio', { name: new RegExp('^' + time.replace('.', '\\.')) });
 
 /** Fills the three steps and returns the submit button. */
 async function fillValidBooking() {
@@ -145,8 +174,12 @@ async function fillValidBooking() {
 	await waitFor(() => expect(serviceField()).toBeTruthy());
 	await fireEvent.change(serviceField(), { target: { value: UNITS[0].id } });
 
-	await waitFor(() => expect(timeField()).toBeTruthy());
-	await fireEvent.input(timeField(), { target: { value: FUTURE } });
+	await waitFor(() => expect(dateField()).toBeTruthy());
+	await fireEvent.input(dateField(), { target: { value: '2099-06-01' } });
+	// The slot list arrives from the availability endpoint; picking the
+	// 10.00 slot is what makes the booking submittable at all (P-03).
+	await waitFor(() => expect(slotRadio('10.00')).toBeTruthy());
+	await fireEvent.click(slotRadio('10.00'));
 	await fireEvent.input(nameField(), { target: { value: 'Siti Rahma' } });
 	await fireEvent.input(phoneField(), { target: { value: '081234567890' } });
 }
@@ -536,19 +569,104 @@ describe('/appointments/new', () => {
 		expect(calls.some((c) => c.method === 'POST')).toBe(false);
 	});
 
-	it('rejects an appointment time in the past before sending', async () => {
+	it('blocks submission when no slot is picked', async () => {
 		const calls = mockApi(defaultHandler);
 		render(Booking);
 		await waitFor(() => expect(facilityField()).toBeTruthy());
-		await fillValidBooking();
 
-		await fireEvent.input(timeField(), {
-			target: { value: '2000-01-01T10:00' }
-		});
+		await fireEvent.change(facilityField(), { target: { value: FACILITIES[0].id } });
+		await waitFor(() => expect(serviceField()).toBeTruthy());
+		await fireEvent.change(serviceField(), { target: { value: UNITS[0].id } });
+		await waitFor(() => expect(dateField()).toBeTruthy());
+		await fireEvent.input(dateField(), { target: { value: '2099-06-01' } });
+		await waitFor(() => expect(slotRadio('10.00')).toBeTruthy());
+		await fireEvent.input(nameField(), { target: { value: 'Siti Rahma' } });
+		await fireEvent.input(phoneField(), { target: { value: '081234567890' } });
+
+		// Date chosen and slots shown, but no slot picked: the server refuses
+		// a schedule-less booking (P-03, Q1), so the client must not send one.
 		await fireEvent.click(screen.getByRole('button', { name: /Konfirmasi janji temu/ }));
 
-		await waitFor(() => expect(document.body.textContent).toContain('masa depan'));
+		await waitFor(() => expect(document.body.textContent).toContain('Jam kunjungan wajib diisi'));
 		expect(calls.some((c) => c.method === 'POST')).toBe(false);
+	});
+
+	it('shows the closed-day message when the date has no schedules', async () => {
+		const calls = mockApi((url) => {
+			if (url.includes('/public/schedules')) {
+				return jsonResponse({
+					success: true,
+					data: {
+						facility_id: FACILITIES[0].id,
+						service_unit_id: UNITS[0].id,
+						date: '2099-06-01',
+						slots: []
+					}
+				});
+			}
+			return defaultHandler(url);
+		});
+		render(Booking);
+		await waitFor(() => expect(facilityField()).toBeTruthy());
+
+		await fireEvent.change(facilityField(), { target: { value: FACILITIES[0].id } });
+		await waitFor(() => expect(serviceField()).toBeTruthy());
+		await fireEvent.change(serviceField(), { target: { value: UNITS[0].id } });
+		await waitFor(() => expect(dateField()).toBeTruthy());
+		await fireEvent.input(dateField(), { target: { value: '2099-06-01' } });
+
+		// A closed day (Q2) is stated plainly, with the way out — not an
+		// empty list the citizen has to interpret, and no slot to pick.
+		await waitFor(() =>
+			expect(document.body.textContent).toContain('Tidak ada jadwal pada tanggal ini')
+		);
+		expect(document.body.textContent).toContain('Layanan tutup pada tanggal tersebut');
+		expect(screen.queryByRole('radio')).toBeNull();
+
+		await fireEvent.input(nameField(), { target: { value: 'Siti Rahma' } });
+		await fireEvent.input(phoneField(), { target: { value: '081234567890' } });
+		await fireEvent.click(screen.getByRole('button', { name: /Konfirmasi janji temu/ }));
+
+		await waitFor(() => expect(document.body.textContent).toContain('Jam kunjungan wajib diisi'));
+		expect(calls.some((c) => c.method === 'POST')).toBe(false);
+	});
+
+	it('disables a full slot and shows Penuh instead of offering it', async () => {
+		const fullFirst = SLOTS.map((slot, i) =>
+			i === 0 ? { ...slot, booked: 3, remaining: 0, available: false } : slot
+		);
+		mockApi((url) => {
+			if (url.includes('/public/schedules')) {
+				return jsonResponse({
+					success: true,
+					data: {
+						facility_id: FACILITIES[0].id,
+						service_unit_id: UNITS[0].id,
+						date: '2099-06-01',
+						slots: fullFirst
+					}
+				});
+			}
+			return defaultHandler(url);
+		});
+		render(Booking);
+		await waitFor(() => expect(facilityField()).toBeTruthy());
+
+		await fireEvent.change(facilityField(), { target: { value: FACILITIES[0].id } });
+		await waitFor(() => expect(serviceField()).toBeTruthy());
+		await fireEvent.change(serviceField(), { target: { value: UNITS[0].id } });
+		await waitFor(() => expect(dateField()).toBeTruthy());
+		await fireEvent.input(dateField(), { target: { value: '2099-06-01' } });
+
+		// The full slot stays visible as a disabled radio with "Penuh": the
+		// citizen knows the slot exists and is taken, instead of wondering
+		// whether the list failed to load.
+		await waitFor(() => expect(slotRadio('09.00')).toBeTruthy());
+		expect((slotRadio('09.00') as HTMLInputElement).disabled).toBe(true);
+		expect(document.body.textContent).toContain('Penuh');
+		// The other slots are still pickable, with their remaining counts.
+		expect((slotRadio('10.00') as HTMLInputElement).disabled).toBe(false);
+		expect(document.body.textContent).toContain('tersisa 2');
 	});
 
 	it('marks an invalid control with aria-invalid and links the message', async () => {
@@ -608,18 +726,32 @@ describe('/appointments/new', () => {
 			the citizen had filled in. `patient_name` must never reappear.
 		*/
 		expect(Object.keys(body).sort()).toEqual(
-			['appointment_time', 'facility_id', 'patient_display_name', 'patient_phone', 'service_unit_id'].sort()
+			[
+				'appointment_time',
+				'facility_id',
+				'patient_display_name',
+				'patient_phone',
+				'practitioner_schedule_id',
+				'service_unit_id'
+			].sort()
 		);
 		expect(body.facility_id).toBe(FACILITIES[0].id);
 		expect(body.service_unit_id).toBe(UNITS[0].id);
+		// P-03: the picked slot's schedule id travels with the booking — the
+		// server refuses a schedule-less booking, so its absence here would
+		// mean every submit fails after a green local validation.
+		expect(body.practitioner_schedule_id).toBe(SCHEDULE_ID);
 		expect(body.patient_display_name).toBe('Siti Rahma');
 		expect(body.patient_phone).toBe('081234567890');
 		expect(body).not.toHaveProperty('patient_name');
 		expect(body).not.toHaveProperty('practitioner_id');
 
-		// RFC3339, because the backend parses RFC3339 and datetime-local yields
-		// a zoneless local string.
+		// RFC3339, because the backend parses RFC3339 and the picked slot is
+		// a WIB wall-clock time. Compared against the same local-to-UTC
+		// conversion the page performs, so the assertion holds in any zone
+		// the test runner happens to run in.
 		expect(body.appointment_time).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/);
+		expect(body.appointment_time).toBe(new Date('2099-06-01T10:00').toISOString());
 	});
 
 	it('shows the check-in code and a deep link carrying only the code', async () => {
