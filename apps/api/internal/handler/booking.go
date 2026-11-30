@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/big"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sigap/sigap/apps/api/internal/audit"
@@ -152,13 +154,58 @@ func (h *BookingHandler) BookAppointment(w http.ResponseWriter, r *http.Request)
 	// its hours, and exactly on a slot boundary — start_time/end_time used
 	// to be fetched and never used, so a 03:00 booking against a 09:00–12:00
 	// schedule passed as long as the slot was not full.
+	//
+	// P-16: the check and the insert run in ONE transaction holding a row
+	// lock on the schedule (SELECT ... FOR UPDATE). The old code did COUNT
+	// then INSERT in separate statements with no transaction, so two
+	// concurrent submits for the last seat both saw count < capacity and
+	// both inserted — overbooking. The lock serializes concurrent bookings
+	// for the same schedule: the second waiter re-reads the count after
+	// the first commits and gets 409. Locking the schedule row (rather
+	// than an advisory lock or a counter table) is the mechanism that fits
+	// this stack: the row always exists, so the lock is always acquirable
+	// — the failure mode PR #100 documents for FOR UPDATE (a counter row
+	// that does not exist yet) cannot occur here — and tx + FOR UPDATE is
+	// already the repo's pattern (the notification worker claims rows the
+	// same way). No unique backstop is added: "at most N per slot window"
+	// is not expressible as a unique index without a claims/counter table,
+	// and the lock makes the count-then-insert itself atomic. Bookings
+	// for different schedules never block each other; same-schedule
+	// bookings serialize only for one COUNT + INSERT.
+	//
+	// Generate check-in code
+	code, err := generateCheckinCode(6)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Gagal membuat kode check-in.")
+		return
+	}
+
+	// Claim the appointment for the authenticated citizen account when one is
+	// present; anonymous (unauthenticated) booking leaves patient_account_id NULL
+	// and stays on the code-only model — no booking is forced into auth.
+	actorAccountID := identity.ActorFromContext(ctx).PatientAccountID()
+	var patientAccountID *string
+	if actorAccountID != "" {
+		patientAccountID = &actorAccountID
+	}
+
+	tx, err := h.pool.Begin(ctx)
+	if err != nil {
+		slog.Error("booking transaction begin failed", "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "Gagal memverifikasi jadwal.")
+		return
+	}
+	// Rolls back on every early return below; after a successful Commit it
+	// is a no-op (ErrTxClosed), so this stays deferred unconditionally.
+	defer tx.Rollback(ctx)
+
 	var schedFacilityID, schedServiceUnitID, schedDate, startTime, endTime string
 	var slotMinutes, capacityPerSlot int
 	var schedActive bool
-	err = h.pool.QueryRow(ctx,
+	err = tx.QueryRow(ctx,
 		`SELECT facility_id, service_unit_id, schedule_date::text, start_time::text, end_time::text,
 		        slot_minutes, capacity_per_slot, is_active
-		 FROM practitioner_schedules WHERE id = $1`,
+		 FROM practitioner_schedules WHERE id = $1 FOR UPDATE`,
 		req.PractitionerScheduleID).Scan(&schedFacilityID, &schedServiceUnitID, &schedDate,
 		&startTime, &endTime, &slotMinutes, &capacityPerSlot, &schedActive)
 	if err != nil {
@@ -211,18 +258,16 @@ func (h *BookingHandler) BookAppointment(w http.ResponseWriter, r *http.Request)
 	}
 
 	{
-		var slotFrom time.Time
-		slotFrom, _ = time.Parse(time.RFC3339, req.AppointmentTime)
-		slotTo := slotFrom.Add(time.Duration(slotMinutes) * time.Minute)
+		slotTo := aptTime.Add(time.Duration(slotMinutes) * time.Minute)
 
 		var count int
-		err = h.pool.QueryRow(ctx,
+		err = tx.QueryRow(ctx,
 			`SELECT COUNT(*) FROM appointments
 			 WHERE practitioner_schedule_id = $1
 			   AND appointment_time >= $2
 			   AND appointment_time < $3
 			   AND status NOT IN ('cancelled', 'no_show')`,
-			req.PractitionerScheduleID, slotFrom, slotTo).Scan(&count)
+			req.PractitionerScheduleID, aptTime, slotTo).Scan(&count)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "Gagal memeriksa ketersediaan slot.")
 			return
@@ -233,25 +278,9 @@ func (h *BookingHandler) BookAppointment(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	// Generate check-in code
-	code, err := generateCheckinCode(6)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Gagal membuat kode check-in.")
-		return
-	}
-
-	// Claim the appointment for the authenticated citizen account when one is
-	// present; anonymous (unauthenticated) booking leaves patient_account_id NULL
-	// and stays on the code-only model — no booking is forced into auth.
-	actorAccountID := identity.ActorFromContext(ctx).PatientAccountID()
-	var patientAccountID *string
-	if actorAccountID != "" {
-		patientAccountID = &actorAccountID
-	}
-
 	// Insert appointment
 	var id string
-	err = h.pool.QueryRow(ctx,
+	err = tx.QueryRow(ctx,
 		`INSERT INTO appointments
 		 (facility_id, service_unit_id, practitioner_schedule_id, patient_display_name,
 		  patient_phone, appointment_time, status, checkin_code, notes, patient_account_id, created_at, updated_at)
@@ -260,7 +289,29 @@ func (h *BookingHandler) BookAppointment(w http.ResponseWriter, r *http.Request)
 		req.FacilityID, req.ServiceUnitID, strPtr(req.PractitionerScheduleID),
 		req.PatientDisplayName, phone, aptTime, code, strPtr(req.Notes), patientAccountID).Scan(&id)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" &&
+			pgErr.ConstraintName == "uq_active_booking_per_patient_day" {
+			// Serialized by the schedule lock, the loser of two concurrent
+			// bookings by the same patient for the same facility-day now
+			// deterministically hits the unique index instead of racing
+			// past it: one active booking per patient per facility per
+			// WIB day. That is a user error, not a server failure.
+			writeError(w, http.StatusConflict, "Anda sudah memiliki janji temu di fasilitas ini pada hari tersebut.")
+			return
+		}
 		slog.Error("booking insert failed",
+			"facility_id", req.FacilityID,
+			"service_unit_id", req.ServiceUnitID,
+			"practitioner_schedule_id", req.PractitionerScheduleID,
+			"appointment_time", req.AppointmentTime,
+			"err", err.Error())
+		writeError(w, http.StatusInternalServerError, "Gagal menyimpan janji temu.")
+		return
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		slog.Error("booking transaction commit failed",
 			"facility_id", req.FacilityID,
 			"service_unit_id", req.ServiceUnitID,
 			"practitioner_schedule_id", req.PractitionerScheduleID,
