@@ -89,8 +89,16 @@ export type AppointmentStatus =
 export type PublicFacilityType = 'puskesmas' | 'rumah_sakit';
 
 /**
- * Intentionally minimal: the public catalog exposes no address, phone, or bed
- * counts. See catalog.go, where those fields are deliberately absent.
+ * The public facility catalog row (P-08).
+ *
+ * Address, region, and phone are the facility's public contact info — a
+ * citizen choosing where to go needs them. Bed counts stay out (see
+ * catalog.go): they are operational data, and a stale public bed count
+ * reads as a live claim. `latitude`/`longitude` are null when the operator
+ * has not set coordinates; `distance_km` is present only when the caller
+ * supplied ?lat=&lon=; `today_open`/`today_close` are the WIB "HH:MM"
+ * opening window for today, absent when the facility has no schedule today
+ * (which the booking flow treats as closed, P-03 Q2).
  *
  * `type` is the one classification field that is public, because a citizen
  * choosing where to go needs to tell a district clinic from a hospital. It is
@@ -103,6 +111,35 @@ export interface PublicFacility {
 	short_code: string;
 	type: PublicFacilityType;
 	is_active: boolean;
+	address: string;
+	kecamatan: string;
+	kabupaten_kota: string;
+	provinsi: string;
+	phone: string;
+	latitude: number | null;
+	longitude: number | null;
+	distance_km?: number;
+	today_open?: string;
+	today_close?: string;
+}
+
+/**
+ * One active service unit on the facility detail page, with today's
+ * opening window for that unit. No practitioner name: the practitioner
+ * catalog (P-12) does not exist yet, and hours are per unit (P-03 Q3).
+ */
+export interface PublicFacilityServiceUnit {
+	id: string;
+	name: string;
+	code: string;
+	description: string;
+	today_open?: string;
+	today_close?: string;
+}
+
+/** The /faskes/[id] payload: the public facility fields plus its units. */
+export interface PublicFacilityDetail extends PublicFacility {
+	service_units: PublicFacilityServiceUnit[];
 }
 
 export interface PublicServiceUnit {

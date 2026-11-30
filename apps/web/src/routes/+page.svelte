@@ -53,7 +53,7 @@
 	 * the snapshot an actual reactive input, and the teardown is what stops the
 	 * component holding a listener after it unmounts.
 	 */
-	let catalog: CatalogSnapshot = { state: 'loading', facilities: [], error: null };
+	let catalog: CatalogSnapshot = { state: 'loading', facilities: [], error: null, location: null };
 	const unsubscribe = catalogLoader.unsubscribe((next) => (catalog = next));
 
 	/**

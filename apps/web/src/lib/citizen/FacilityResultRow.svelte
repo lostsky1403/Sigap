@@ -3,25 +3,22 @@
 	import { ChevronRight } from 'lucide-svelte';
 	import Icon from '$lib/ui/Icon.svelte';
 	import { facilityTypeLabel } from '$lib/citizen/facilityType';
+	import { formatDistanceKm } from '$lib/citizen/formatDistance';
 	import type { PublicFacility } from '$lib/api/types/api';
+	import type { CitizenLocation } from '$lib/citizen/usePublicFacilities';
 
 	/**
-	 * One catalog row.
+	 * One catalog row (P-08).
 	 *
-	 * The field allowlist is the whole point of this component, so it is worth
-	 * being explicit about what is missing and why:
+	 * The row shows what the public catalog now projects: the address, the
+	 * phone, the distance from the citizen (only when they shared a
+	 * position), and today's opening window. Everything shown is a real
+	 * field from the API — the row shows the truth or it does not show it.
 	 *
-	 * The public catalog endpoint returns exactly `id`, `name`, `short_code`,
-	 * `type`, and `is_active`. Everything else a facility listing usually shows
-	 * is therefore absent, not hidden: no address, no distance, no travel
-	 * time, no opening hours, no doctor availability, no live queue, no bed
-	 * count, no rating, no "open now", no map.
-	 *
-	 * Those are not omissions to be filled in later from a guess. Several of
-	 * them (beds, live queue) exist in the database but are deliberately not
-	 * public, and the rest (distance, "open now") are not tracked at all. A
-	 * citizen has no way to distinguish an invented value from a real one, so
-	 * the row shows the truth or it does not show it.
+	 * Still absent, deliberately: bed counts (operational data; a stale
+	 * public bed count reads as a live claim), live queue, rating, and map.
+	 * "Tutup hari ini" is the booking flow's own rule (P-03 Q2: no schedule
+	 * that day means the service is closed), not a guess about the building.
 	 *
 	 * `type` is the one classification shown, because a citizen choosing where
 	 * to go needs to tell a district clinic from a hospital. It is the real
@@ -36,6 +33,14 @@
 	export let facility: PublicFacility;
 
 	/**
+	 * The citizen's position, when shared on the catalog page. It rides on
+	 * the detail link as ?lat=&lon= so the detail page can show the same
+	 * distance without asking for the position a second time. Absent means
+	 * the catalog is alphabetical and the row shows no distance.
+	 */
+	export let location: CitizenLocation | null = null;
+
+	/**
 	 * Booking preselection.
 	 *
 	 * `facility_id` is carried as a query parameter on the canonical booking
@@ -46,13 +51,47 @@
 	 */
 	$: bookingHref = `/appointments/new?facility_id=${encodeURIComponent(facility.id)}`;
 	$: walkInHref = `/queues/new?facility_id=${encodeURIComponent(facility.id)}`;
+	$: detailHref =
+		`/faskes/${encodeURIComponent(facility.id)}` +
+		(location ? `?lat=${location.lat}&lon=${location.lon}` : '');
 	$: typeLabel = facilityTypeLabel(facility.type);
+
+	/**
+	 * The address as one line: street, then district and regency/city.
+	 * The province is the detail page's, not the row's — three levels of
+	 * region in a list row is orientation nobody scans for.
+	 */
+	$: addressLine = [facility.address, facility.kecamatan, facility.kabupaten_kota]
+		.filter((part) => part)
+		.join(', ');
+
+	$: distanceText =
+		typeof facility.distance_km === 'number'
+			? formatDistanceKm(facility.distance_km)
+			: null;
+
+	/**
+	 * Today's window, in the booking flow's own words. Both ends are
+	 * present together or not at all: the API projects them as a pair, so
+	 * one without the other would mean a corrupt row, and a corrupt row
+	 * must not invent half a window.
+	 */
+	$: hoursText =
+		facility.today_open && facility.today_close
+			? `Buka hari ini ${facility.today_open}–${facility.today_close}`
+			: 'Tutup hari ini';
 </script>
 
 <div class="sigap-facility-row">
 	<div class="sigap-facility-row__text">
 		<div class="sigap-facility-row__head">
-			<span class="sigap-facility-row__name">{facility.name}</span>
+			<a
+				class="sigap-facility-row__name"
+				href={detailHref}
+				aria-label="Lihat detail {facility.name}"
+			>
+				{facility.name}
+			</a>
 			{#if facility.short_code}
 				<span class="sigap-facility-row__code" style:border-radius={RADIUS.control}>
 					{facility.short_code}
@@ -60,6 +99,21 @@
 			{/if}
 		</div>
 		<p class="sigap-facility-row__type">{typeLabel}</p>
+		{#if addressLine}
+			<p class="sigap-facility-row__address">{addressLine}</p>
+		{/if}
+		<p class="sigap-facility-row__meta">
+			{#if distanceText}
+				<span>{distanceText}</span>
+				<span aria-hidden="true"> · </span>
+			{/if}
+			<span>{hoursText}</span>
+		</p>
+		{#if facility.phone}
+			<a class="sigap-facility-row__phone" href="tel:{facility.phone.replace(/\s+/g, '')}">
+				{facility.phone}
+			</a>
+		{/if}
 	</div>
 
 	<div class="sigap-facility-row__actions">
@@ -107,6 +161,17 @@
 		color: var(--sigap-foreground);
 		/* Long facility names wrap instead of overflowing at 390px. */
 		overflow-wrap: anywhere;
+		text-decoration: none;
+	}
+
+	.sigap-facility-row__name:hover {
+		color: var(--sigap-primary);
+		text-decoration: underline;
+	}
+
+	.sigap-facility-row__name:focus-visible {
+		outline: 2px solid var(--sigap-primary);
+		outline-offset: 2px;
 	}
 
 	.sigap-facility-row__code {
@@ -135,6 +200,42 @@
 		margin: 2px 0 0;
 		font-size: 12px;
 		color: var(--sigap-muted);
+	}
+
+	/*
+		The address and the today line, same muted voice as the type: the
+		citizen scans name first, then where it is, then whether it is open
+		today. The phone is a link, not plain text, so a tap on a phone dials
+		rather than selecting text to copy.
+	*/
+	.sigap-facility-row__address {
+		margin: 2px 0 0;
+		font-size: 12px;
+		color: var(--sigap-muted);
+		overflow-wrap: anywhere;
+	}
+
+	.sigap-facility-row__meta {
+		margin: 2px 0 0;
+		font-size: 12px;
+		color: var(--sigap-muted);
+	}
+
+	.sigap-facility-row__phone {
+		display: inline-block;
+		margin-top: 2px;
+		font-size: 12px;
+		color: var(--sigap-primary);
+		text-decoration: none;
+	}
+
+	.sigap-facility-row__phone:hover {
+		text-decoration: underline;
+	}
+
+	.sigap-facility-row__phone:focus-visible {
+		outline: 2px solid var(--sigap-primary);
+		outline-offset: 2px;
 	}
 
 	.sigap-facility-row__action {

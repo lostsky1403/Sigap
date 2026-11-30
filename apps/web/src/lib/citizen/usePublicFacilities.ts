@@ -24,10 +24,23 @@ import type { PublicFacility } from '$lib/api/types/api';
 
 export type CatalogState = 'loading' | 'ready' | 'error';
 
+/**
+ * The citizen's position, shared explicitly through the "Pakai lokasi saya"
+ * button. It is never guessed, never read from a header, and never stored
+ * beyond the page session: the loader holds it in memory, and a reload
+ * without it returns the alphabetical catalog.
+ */
+export interface CitizenLocation {
+	lat: number;
+	lon: number;
+}
+
 export interface CatalogSnapshot {
 	state: CatalogState;
 	facilities: PublicFacility[];
 	error: ApiError | null;
+	/** Null until the citizen shares a position; drives distance display. */
+	location: CitizenLocation | null;
 }
 
 type Subscriber = (next: CatalogSnapshot) => void;
@@ -47,6 +60,10 @@ type Subscriber = (next: CatalogSnapshot) => void;
  */
 export interface Catalog extends CatalogSnapshot {
 	reload: () => void;
+	/** Shares the citizen's position and refetches nearest-first. */
+	setLocation: (location: CitizenLocation) => void;
+	/** Forgets the position and refetches the alphabetical catalog. */
+	clearLocation: () => void;
 	/** Registers a subscriber and returns the teardown that removes it. */
 	unsubscribe: (subscriber: Subscriber) => () => void;
 }
@@ -55,6 +72,7 @@ export function loadPublicFacilities(): Catalog {
 	let state: CatalogState = 'loading';
 	let facilities: PublicFacility[] = [];
 	let error: ApiError | null = null;
+	let location: CitizenLocation | null = null;
 	let controller: AbortController | null = null;
 	/** Guards against a slow earlier response overwriting a newer one. */
 	let requestId = 0;
@@ -63,7 +81,7 @@ export function loadPublicFacilities(): Catalog {
 	function snapshot(): CatalogSnapshot {
 		// Copied on the way out so a consumer cannot mutate the loader's state
 		// through the array it holds.
-		return { state, facilities: [...facilities], error };
+		return { state, facilities: [...facilities], error, location };
 	}
 
 	function emit() {
@@ -79,8 +97,13 @@ export function loadPublicFacilities(): Catalog {
 		// The full same-origin proxy path, not the bare resource path. The client
 		// does not prepend a base, so `/public/facilities` would 404 against the
 		// SvelteKit router while looking perfectly reasonable in the source.
+		//
+		// The position rides as query parameters only when the citizen shared
+		// it: the API answers distance_km and sorts nearest-first for exactly
+		// that request, and an absent position keeps the alphabetical catalog.
 		const result = await apiFetchList<PublicFacility>('/api/v1/public/facilities', {
-			signal: next.signal
+			signal: next.signal,
+			query: location ? { lat: location.lat, lon: location.lon } : undefined
 		});
 
 		// A newer request has already started; this response is stale.
@@ -111,6 +134,16 @@ export function loadPublicFacilities(): Catalog {
 		void fetchFacilities(++requestId);
 	}
 
+	function setLocation(next: CitizenLocation) {
+		location = next;
+		reload();
+	}
+
+	function clearLocation() {
+		location = null;
+		reload();
+	}
+
 	onMount(() => {
 		void fetchFacilities(++requestId);
 		return () => controller?.abort();
@@ -126,7 +159,12 @@ export function loadPublicFacilities(): Catalog {
 		get error() {
 			return error;
 		},
+		get location() {
+			return location;
+		},
 		reload,
+		setLocation,
+		clearLocation,
 		unsubscribe: (subscriber: Subscriber) => {
 			subscribers.add(subscriber);
 			// Subscribe-and-catch-up, so a late subscriber does not render one

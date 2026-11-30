@@ -2,9 +2,11 @@
 	import { onDestroy } from 'svelte';
 	import FacilitySearch from '$lib/citizen/FacilitySearch.svelte';
 	import FacilityResultRow from '$lib/citizen/FacilityResultRow.svelte';
+	import CitizenLocationButton from '$lib/citizen/CitizenLocationButton.svelte';
 	import {
 		loadPublicFacilities,
-		type CatalogSnapshot
+		type CatalogSnapshot,
+		type CitizenLocation
 	} from '$lib/citizen/usePublicFacilities';
 	import {
 		FACILITY_TYPE_LABELS,
@@ -52,7 +54,7 @@
 	 * make it one, so the page would load successfully and then render its
 	 * loading state forever. The teardown releases the listener on unmount.
 	 */
-	let catalog: CatalogSnapshot = { state: 'loading', facilities: [], error: null };
+	let catalog: CatalogSnapshot = { state: 'loading', facilities: [], error: null, location: null };
 	const unsubscribe = catalogLoader.unsubscribe((next) => (catalog = next));
 
 	onDestroy(unsubscribe);
@@ -66,6 +68,30 @@
 	 * drops the button. The affordance disappears and nothing looks wrong.
 	 */
 	const reload = catalogLoader.reload;
+
+	/**
+	 * The citizen's position, shared through the location button below.
+	 *
+	 * The message is the denial path: a refused permission is an ordinary
+	 * outcome, shown once, and the catalog stays alphabetical. It is cleared
+	 * on the next successful share so a stale refusal cannot sit next to a
+	 * distance-sorted list and contradict it.
+	 */
+	let locationError: string | null = null;
+
+	function onLocation(next: CitizenLocation) {
+		locationError = null;
+		catalogLoader.setLocation(next);
+	}
+
+	function onLocationError(message: string) {
+		locationError = message;
+	}
+
+	function clearLocation() {
+		locationError = null;
+		catalogLoader.clearLocation();
+	}
 
 	let query: string = '';
 
@@ -134,10 +160,20 @@
 			if (facility.type !== selectedType) return false;
 		}
 		if (!normalisedQuery) return true;
-		return (
-			facility.name.toLowerCase().includes(normalisedQuery) ||
-			facility.short_code.toLowerCase().includes(normalisedQuery)
-		);
+		// The query matches the identity and the address: a citizen who
+		// remembers a street or a district finds the facility the same way
+		// as one who remembers its name. The phone is not in the haystack —
+		// nobody searches a clinic by dialling its number into a search box.
+		return [
+			facility.name,
+			facility.short_code,
+			facility.address,
+			facility.kecamatan,
+			facility.kabupaten_kota,
+			facility.provinsi
+		]
+			.filter((part) => part)
+			.some((part) => part.toLowerCase().includes(normalisedQuery));
 	});
 
 	/**
@@ -215,6 +251,30 @@
 	{#if catalog.state === 'ready' && catalog.facilities.length > 0}
 		<section class="sigap-faskes__search" aria-label="Cari dan saring faskes">
 			<FacilitySearch value={query} onInput={(next) => (query = next)} />
+
+			<!--
+				Nearest-first is opt-in, on tap, and announced. The button reads
+				the position once; the note below names the order the citizen
+				is actually looking at, and "Hapus lokasi" returns the
+				alphabetical catalog. A refused permission leaves a message,
+				not a broken control, and the list stays alphabetical.
+			-->
+			<div class="sigap-faskes__location">
+				{#if catalog.location}
+					<p class="sigap-faskes__location-note" role="status">
+						Diurutkan berdasarkan jarak dari lokasimu.
+					</p>
+					<Button variant="ghost" onClick={clearLocation}>Hapus lokasi</Button>
+				{:else}
+					<CitizenLocationButton
+						{onLocation}
+						onError={onLocationError}
+					/>
+				{/if}
+			</div>
+			{#if locationError}
+				<p class="sigap-faskes__location-error" role="status">{locationError}</p>
+			{/if}
 
 			<!--
 				The type chips, matching the frozen reference exactly: Semua,
@@ -338,7 +398,7 @@
 			>
 				{#each filtered as facility (facility.id)}
 					<li>
-						<FacilityResultRow {facility} />
+						<FacilityResultRow {facility} location={catalog.location} />
 					</li>
 				{/each}
 			</ul>
@@ -422,6 +482,33 @@
 
 	.sigap-faskes__chip:hover {
 		background-color: var(--sigap-canvas);
+	}
+
+	/*
+		The location row: the button on its own line under the type chips,
+		so a tap target never competes with the filter. The note names the
+		order in effect; the error is the same muted voice as the count line,
+		because a refused permission is information, not a failure.
+	*/
+	.sigap-faskes__location {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px;
+		margin-top: var(--sigap-space-3);
+	}
+
+	.sigap-faskes__location-note {
+		margin: 0;
+		font-size: 12px;
+		font-weight: 500;
+		color: var(--sigap-muted);
+	}
+
+	.sigap-faskes__location-error {
+		margin: 8px 0 0;
+		font-size: 12px;
+		color: var(--sigap-muted);
 	}
 
 	.sigap-faskes__chip:focus-visible {

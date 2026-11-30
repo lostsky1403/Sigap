@@ -21,8 +21,28 @@ import Faskes from '../../routes/faskes/+page.svelte';
 /** Matches a canonical v4 UUID, the shape the Go API actually issues. */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function facility(id: string, name: string, shortCode: string, type: PublicFacilityType) {
-	return { id, name, short_code: shortCode, type, is_active: true };
+function facility(
+	id: string,
+	name: string,
+	shortCode: string,
+	type: PublicFacilityType,
+	extra: Record<string, unknown> = {}
+) {
+	return {
+		id,
+		name,
+		short_code: shortCode,
+		type,
+		is_active: true,
+		address: 'Jl. Uji No. 1',
+		kecamatan: 'Kec. Uji',
+		kabupaten_kota: 'Kab. Uji',
+		provinsi: 'Prov. Uji',
+		phone: '021-9999999',
+		latitude: null,
+		longitude: null,
+		...extra
+	};
 }
 
 const CATALOG: ReturnType<typeof facility>[] = [
@@ -383,22 +403,86 @@ describe('/faskes', () => {
 		await waitFor(() => expect(rows()).toBe(1));
 	});
 
-	it('renders only verified public fields in a row', async () => {
-		mockCatalogWithRows();
+	it('renders the verified public fields in a row', async () => {
+		mockCatalogWithRows([
+			facility('11111111-1111-4111-8111-111111111111', 'Puskesmas Sukajaya', 'PKM', 'puskesmas', {
+				today_open: '09:00',
+				today_close: '12:00',
+				distance_km: 1.24
+			})
+		]);
 		render(Faskes);
 		await waitFor(() => expect(screen.getByRole('searchbox')).toBeTruthy());
 
 		const row = document.querySelector('#sigap-facility-results li');
 		expect(row?.textContent).toContain('Puskesmas Sukajaya');
 		expect(row?.textContent).toContain('PKM');
+		// P-08: the address, phone, distance, and today's hours are verified
+		// public fields now, so the row shows them.
+		expect(row?.textContent).toContain('Jl. Uji No. 1');
+		expect(row?.textContent).toContain('Kec. Uji, Kab. Uji');
+		expect(row?.textContent).toContain('021-9999999');
+		expect(row?.textContent).toContain('Buka hari ini 09:00–12:00');
+		expect(row?.textContent).toContain('±1,2 km');
 
 		// The allowlist test. These are the claims a facility row is forbidden to
 		// make regardless of how convenient they would be, because the public
-		// endpoint supplies no such data.
-		for (const forbidden of ['km', 'menit', 'Rating', 'kamar', 'Buka', 'antrean', '★']) {
+		// endpoint supplies no such data: bed counts, live queue, wait times,
+		// ratings.
+		for (const forbidden of ['menit', 'Rating', 'kamar', 'antrean', '★']) {
 			expect(row?.textContent, `row must not show ${forbidden}`).not.toContain(forbidden);
 		}
 		expect(row?.textContent).not.toMatch(UUID);
+	});
+
+	it('shows no distance and a closed day when the data says so', async () => {
+		mockCatalogWithRows([
+			facility('11111111-1111-4111-8111-111111111111', 'Puskesmas Sukajaya', 'PKM', 'puskesmas', {
+				distance_km: 0.35
+			})
+		]);
+		render(Faskes);
+		await waitFor(() => expect(screen.getByRole('searchbox')).toBeTruthy());
+
+		const row = document.querySelector('#sigap-facility-results li');
+		// Under one kilometre the distance reads in metres, not a decimal.
+		expect(row?.textContent).toContain('±350 m');
+		// No schedule today is the booking flow's own closed day (P-03 Q2),
+		// not a guess about the building.
+		expect(row?.textContent).toContain('Tutup hari ini');
+	});
+
+	it('filters on the address as well as the name', async () => {
+		mockCatalogWithRows([
+			facility('11111111-1111-4111-8111-111111111111', 'Puskesmas Sukajaya', 'PKM', 'puskesmas', {
+				address: 'Jl. Sudirman No. 10'
+			}),
+			facility('22222222-2222-4222-8222-222222222222', 'RSUD Kota Sehat', 'RSK', 'rumah_sakit', {
+				address: 'Jl. Merdeka No. 5'
+			})
+		]);
+		render(Faskes);
+		await waitFor(() => expect(screen.getByRole('searchbox')).toBeTruthy());
+		const list = () => document.querySelector('#sigap-facility-results');
+		const rows = () => list()?.querySelectorAll('li').length ?? 0;
+
+		expect(rows()).toBe(2);
+
+		// By street name: the query matches the address, not the name.
+		await fireEvent.input(screen.getByRole('searchbox'), { target: { value: 'sudirman' } });
+		await waitFor(() => expect(rows()).toBe(1));
+		expect(document.body.textContent).toContain('Puskesmas Sukajaya');
+	});
+
+	it('links the facility name to its detail page', async () => {
+		mockCatalogWithRows();
+		render(Faskes);
+		await waitFor(() => expect(screen.getByRole('searchbox')).toBeTruthy());
+
+		const row = document.querySelector('#sigap-facility-results li');
+		const link = within(row as HTMLElement).getByRole('link', { name: /Lihat detail/ });
+		expect(link.getAttribute('href')).toBe('/faskes/11111111-1111-4111-8111-111111111111');
+		expect(link.getAttribute('aria-label')).toContain('Puskesmas Sukajaya');
 	});
 
 	it('preselects the facility when heading to booking', async () => {
@@ -750,5 +834,88 @@ describe('/faskes facility type filter', () => {
 		// unrecognised facility would understate what is actually active.
 		await fireEvent.click(chip('Semua'));
 		await waitFor(() => expect(rows()).toHaveLength(3));
+	});
+});
+
+/**
+ * The location button (P-08).
+ *
+ * Nearest-first is opt-in, on tap, and read from the browser geolocation
+ * API exactly once. These tests stub that API: jsdom has no geolocation,
+ * so the absence case is the default and the success/denial cases are
+ * defined per test.
+ */
+describe('/faskes location', () => {
+	beforeEach(() => {
+		document.body.innerHTML = '';
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
+	});
+
+	function stubGeolocation(
+		impl: (success: PositionCallback, error: PositionErrorCallback) => void
+	) {
+		Object.defineProperty(navigator, 'geolocation', {
+			value: { getCurrentPosition: vi.fn(impl) },
+			configurable: true
+		});
+	}
+
+	it('refetches nearest-first after the citizen shares a position', async () => {
+		const fetchMock = mockCatalogWithRows();
+		stubGeolocation((success) => {
+			success({
+				coords: {
+					latitude: -6.2,
+					longitude: 106.8,
+					accuracy: 10,
+					altitude: null,
+					altitudeAccuracy: null,
+					heading: null,
+					speed: null
+				},
+				timestamp: Date.now()
+			} as GeolocationPosition);
+		});
+		render(Faskes);
+		await waitFor(() => expect(screen.getByRole('searchbox')).toBeTruthy());
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+
+		await fireEvent.click(screen.getByRole('button', { name: /Pakai lokasi saya/ }));
+
+		await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+		const secondUrl = String(fetchMock.mock.calls[1][0]);
+		expect(secondUrl).toContain('lat=-6.2');
+		expect(secondUrl).toContain('lon=106.8');
+		await waitFor(() =>
+			expect(document.body.textContent).toContain('Diurutkan berdasarkan jarak')
+		);
+	});
+
+	it('shows the denial message and keeps the alphabetical catalog', async () => {
+		const fetchMock = mockCatalogWithRows();
+		stubGeolocation((_success, error) => {
+			error({
+				code: 1,
+				PERMISSION_DENIED: 1,
+				POSITION_UNAVAILABLE: 2,
+				TIMEOUT: 3,
+				message: 'denied'
+			} as GeolocationPositionError);
+		});
+		render(Faskes);
+		await waitFor(() => expect(screen.getByRole('searchbox')).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('button', { name: /Pakai lokasi saya/ }));
+
+		await waitFor(() =>
+			expect(document.body.textContent).toContain('Izin lokasi ditolak')
+		);
+		// No second request: a refusal is not a position to refetch with.
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(document.body.textContent).not.toContain('Diurutkan berdasarkan jarak');
 	});
 });
