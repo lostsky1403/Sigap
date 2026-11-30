@@ -47,8 +47,11 @@ const crossCitizenP = "00000000-0000-0000-0000-00000000c307"
 const crossCitizenPSubject = "local-patient-p1"
 
 // citizenAccountFixture builds two complete organization+facility+service-unit
-// trees (org A/facA/suA, org B/facB/suB) on the throwaway test_scope schema.
-func citizenAccountFixture(t *testing.T) (pool *pgxpool.Pool, cleanup func(), orgA, orgB, facA, facB, suA, suB string) {
+// trees (org A/facA/suA, org B/facB/suB) on the throwaway test_scope schema,
+// plus one bookable schedule per facility (tomorrow WIB, 09:00–12:00, 30-min
+// slots — P-03 makes a schedule mandatory for booking, so a fixture without
+// one cannot book at all).
+func citizenAccountFixture(t *testing.T) (pool *pgxpool.Pool, cleanup func(), orgA, orgB, facA, facB, suA, suB, schedA, schedB string) {
 	t.Helper()
 	pool, cleanup = newScopeTestPool(t)
 	ctx := context.Background()
@@ -59,6 +62,8 @@ func citizenAccountFixture(t *testing.T) (pool *pgxpool.Pool, cleanup func(), or
 	facB = uuid.NewString()
 	suA = uuid.NewString()
 	suB = uuid.NewString()
+	schedA = uuid.NewString()
+	schedB = uuid.NewString()
 
 	seedOrganization(ctx, pool, orgA, "Cross Org A (synthetic)", "Jawa Barat")
 	seedOrganization(ctx, pool, orgB, "Cross Org B (synthetic)", "DKI Jakarta")
@@ -67,18 +72,25 @@ func citizenAccountFixture(t *testing.T) (pool *pgxpool.Pool, cleanup func(), or
 	seedOrgServiceUnit(ctx, pool, suA, facA, "Cross Unit A", "CUA")
 	seedOrgServiceUnit(ctx, pool, suB, facB, "Cross Unit B", "CUB")
 
-	return pool, cleanup, orgA, orgB, facA, facB, suA, suB
+	date, _ := tomorrowSlot()
+	seedOrgSchedule(ctx, pool, schedA, facA, suA, date)
+	seedOrgSchedule(ctx, pool, schedB, facB, suB, date)
+
+	return pool, cleanup, orgA, orgB, facA, facB, suA, suB, schedA, schedB
 }
 
 // bookingBody returns a valid public booking payload for a facility/service
 // unit pair, with a phone unique enough that a caller can vary it per booking.
-func bookingBody(facilityID, serviceUnitID, phone string) map[string]any {
+// The appointment is tomorrow at 10:00 WIB on the seeded schedule's grid.
+func bookingBody(facilityID, serviceUnitID, scheduleID, phone string) map[string]any {
+	_, aptTime := tomorrowSlot()
 	return map[string]any{
-		"facility_id":          facilityID,
-		"service_unit_id":      serviceUnitID,
-		"patient_display_name": "Citizen Patient (synthetic)",
-		"patient_phone":        phone,
-		"appointment_time":     time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339),
+		"facility_id":              facilityID,
+		"service_unit_id":          serviceUnitID,
+		"practitioner_schedule_id": scheduleID,
+		"patient_display_name":     "Citizen Patient (synthetic)",
+		"patient_phone":            phone,
+		"appointment_time":         aptTime,
 	}
 }
 
@@ -120,7 +132,7 @@ func decodeCrossBooking(t *testing.T, rec *httptest.ResponseRecorder) crossBooke
 // different organizations, each booking is persisted against the chosen
 // facility and owned by that account, and ListMyAppointments returns both.
 func TestCrossFacility_CitizenBooksAcrossOrgsAndListsBoth(t *testing.T) {
-	pool, cleanup, _, _, facA, facB, suA, suB := citizenAccountFixture(t)
+	pool, cleanup, _, _, facA, facB, suA, suB, schedA, schedB := citizenAccountFixture(t)
 	defer cleanup()
 	ctx := context.Background()
 
@@ -135,12 +147,12 @@ func TestCrossFacility_CitizenBooksAcrossOrgsAndListsBoth(t *testing.T) {
 	bh := NewBookingHandler(pool, nil)
 
 	// A: book at org A / facility A.
-	recA := dispatchBookRequest(bh, citizenP, bookingBody(facA, suA, "085511100001"))
+	recA := dispatchBookRequest(bh, citizenP, bookingBody(facA, suA, schedA, "085511100001"))
 	if recA.Code != http.StatusOK {
 		t.Fatalf("book at facA status=%d want 200: %s", recA.Code, recA.Body.String())
 	}
 	// B: book at org B / facility B.
-	recB := dispatchBookRequest(bh, citizenP, bookingBody(facB, suB, "085511100002"))
+	recB := dispatchBookRequest(bh, citizenP, bookingBody(facB, suB, schedB, "085511100002"))
 	if recB.Code != http.StatusOK {
 		t.Fatalf("book at facB status=%d want 200: %s", recB.Code, recB.Body.String())
 	}
@@ -199,7 +211,7 @@ func TestCrossFacility_CitizenBooksAcrossOrgsAndListsBoth(t *testing.T) {
 // P's appointments, and a booking body that smuggles P's account id is ignored
 // (ownership derives from the actor, not the payload).
 func TestCrossFacility_SecondCitizenCannotSeeOthersAppointments(t *testing.T) {
-	pool, cleanup, _, _, facA, _, suA, _ := citizenAccountFixture(t)
+	pool, cleanup, _, _, facA, _, suA, _, schedA, _ := citizenAccountFixture(t)
 	defer cleanup()
 	ctx := context.Background()
 
@@ -220,7 +232,7 @@ func TestCrossFacility_SecondCitizenCannotSeeOthersAppointments(t *testing.T) {
 	bh := NewBookingHandler(pool, nil)
 
 	// P owns one appointment at facA.
-	recP := dispatchBookRequest(bh, citizenP, bookingBody(facA, suA, "085511200001"))
+	recP := dispatchBookRequest(bh, citizenP, bookingBody(facA, suA, schedA, "085511200001"))
 	if recP.Code != http.StatusOK {
 		t.Fatalf("book as P status=%d want 200: %s", recP.Code, recP.Body.String())
 	}
@@ -239,7 +251,7 @@ func TestCrossFacility_SecondCitizenCannotSeeOthersAppointments(t *testing.T) {
 	// Negative (forged patient_account_id): Q books while smuggling P's id in
 	// the body. The handler derives ownership from the Q actor, so the forged
 	// field is inert and the row still belongs to Q.
-	forged := bookingBody(facA, suA, "085511200002")
+	forged := bookingBody(facA, suA, schedA, "085511200002")
 	forged["patient_account_id"] = crossCitizenP
 	recForged := dispatchBookRequest(bh, citizenQ, forged)
 	if recForged.Code != http.StatusOK {
@@ -261,7 +273,7 @@ func TestCrossFacility_SecondCitizenCannotSeeOthersAppointments(t *testing.T) {
 // facility-A operator cannot mutate a sibling facility's protected appointment
 // nor read its queue ticket; both are answered 404 (no existence oracle).
 func TestCrossFacility_FacilityStaffCannotReadSiblingRecords(t *testing.T) {
-	pool, cleanup, _, _, facA, facB, _, suB := citizenAccountFixture(t)
+	pool, cleanup, _, _, facA, facB, _, suB, _, _ := citizenAccountFixture(t)
 	defer cleanup()
 	ctx := context.Background()
 
@@ -298,7 +310,7 @@ func TestCrossFacility_FacilityStaffCannotReadSiblingRecords(t *testing.T) {
 // facility-scoped read is recorded with the actor's server-side app user id and
 // the facility it acted on, without any PHI.
 func TestCrossFacility_AuditCarriesActorAndScope(t *testing.T) {
-	pool, cleanup, _, _, facA, _, _, _ := citizenAccountFixture(t)
+	pool, cleanup, _, _, facA, _, _, _, _, _ := citizenAccountFixture(t)
 	defer cleanup()
 	ctx := context.Background()
 
@@ -358,17 +370,17 @@ func dispatchCheckin(h *BookingHandler, appointmentID, code string) *httptest.Re
 // facility, the per-facility queue_number restarts independently, and the
 // allocation lands on the WIB service day.
 func TestCrossFacility_CheckinQueueFacilitySpecificWib(t *testing.T) {
-	pool, cleanup, _, _, facA, facB, suA, suB := citizenAccountFixture(t)
+	pool, cleanup, _, _, facA, facB, suA, suB, schedA, schedB := citizenAccountFixture(t)
 	defer cleanup()
 	ctx := context.Background()
 
 	bh := NewBookingHandler(pool, nil)
 
-	recA := dispatchBookRequest(bh, identity.Actor{}, bookingBody(facA, suA, "085511300001"))
+	recA := dispatchBookRequest(bh, identity.Actor{}, bookingBody(facA, suA, schedA, "085511300001"))
 	if recA.Code != http.StatusOK {
 		t.Fatalf("book facA status=%d want 200: %s", recA.Code, recA.Body.String())
 	}
-	recB := dispatchBookRequest(bh, identity.Actor{}, bookingBody(facB, suB, "085511300002"))
+	recB := dispatchBookRequest(bh, identity.Actor{}, bookingBody(facB, suB, schedB, "085511300002"))
 	if recB.Code != http.StatusOK {
 		t.Fatalf("book facB status=%d want 200: %s", recB.Code, recB.Body.String())
 	}
@@ -390,8 +402,8 @@ func TestCrossFacility_CheckinQueueFacilitySpecificWib(t *testing.T) {
 		}
 		var resp struct {
 			Data struct {
-				QueueTicketID    string `json:"queue_ticket_id"`
-				FormattedNumber  string `json:"formatted_number"`
+				QueueTicketID     string `json:"queue_ticket_id"`
+				FormattedNumber   string `json:"formatted_number"`
 				AppointmentStatus string `json:"status"`
 			} `json:"data"`
 		}
@@ -463,7 +475,7 @@ func dispatchCancel(h *BookingHandler, actor identity.Actor, code string) *httpt
 // facility-scoped staff cannot act on an id that does not exist anywhere, and
 // the answer is a flat 404 (no existence oracle).
 func TestCrossFacility_GuessedResourceIDNotFound(t *testing.T) {
-	pool, cleanup, _, _, facA, _, _, _ := citizenAccountFixture(t)
+	pool, cleanup, _, _, facA, _, _, _, _, _ := citizenAccountFixture(t)
 	defer cleanup()
 	ctx := context.Background()
 
@@ -494,7 +506,7 @@ func TestCrossFacility_GuessedResourceIDNotFound(t *testing.T) {
 // id negative: an org-scoped admin cannot read a sibling organization (404,
 // indistinguishable from "does not exist").
 func TestCrossFacility_ForgedOrganizationIDDenied(t *testing.T) {
-	pool, cleanup, orgA, orgB, _, _, _, _ := citizenAccountFixture(t)
+	pool, cleanup, orgA, orgB, _, _, _, _, _, _ := citizenAccountFixture(t)
 	defer cleanup()
 	ctx := context.Background()
 
@@ -522,7 +534,7 @@ func TestCrossFacility_ForgedOrganizationIDDenied(t *testing.T) {
 // a different signed-in citizen holding the code is denied (403) and the row
 // stays scheduled.
 func TestCrossFacility_CancelByNonOwnerDenied(t *testing.T) {
-	pool, cleanup, _, _, facA, _, suA, _ := citizenAccountFixture(t)
+	pool, cleanup, _, _, facA, _, suA, _, schedA, _ := citizenAccountFixture(t)
 	defer cleanup()
 	ctx := context.Background()
 
@@ -540,7 +552,7 @@ func TestCrossFacility_CancelByNonOwnerDenied(t *testing.T) {
 	bh := NewBookingHandler(pool, nil)
 
 	// P owns an appointment and receives its code.
-	apptP := decodeCrossBooking(t, dispatchBookRequest(bh, citizenP, bookingBody(facA, suA, "085511400001")))
+	apptP := decodeCrossBooking(t, dispatchBookRequest(bh, citizenP, bookingBody(facA, suA, schedA, "085511400001")))
 
 	// Q (different citizen) attempts to cancel P's appointment with the code.
 	rec := dispatchCancel(bh, citizenQ, apptP.CheckinCode)

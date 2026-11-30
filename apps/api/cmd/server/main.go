@@ -21,9 +21,9 @@ import (
 	"github.com/sigap/sigap/apps/api/internal/events"
 	"github.com/sigap/sigap/apps/api/internal/grpc"
 	"github.com/sigap/sigap/apps/api/internal/handler"
-	"github.com/sigap/sigap/apps/api/internal/migrate"
 	"github.com/sigap/sigap/apps/api/internal/identity"
 	"github.com/sigap/sigap/apps/api/internal/limiter"
+	"github.com/sigap/sigap/apps/api/internal/migrate"
 	"github.com/sigap/sigap/apps/api/internal/notification"
 	"github.com/sigap/sigap/apps/api/internal/router"
 	"github.com/sigap/sigap/apps/api/internal/service"
@@ -230,8 +230,8 @@ func main() {
 	if dbPool != nil && strings.EqualFold(os.Getenv("SIGAP_AUTO_MIGRATE"), "true") {
 		migDir, err := migrate.MigrateDir()
 		if err != nil {
-		slog.Error("migration directory not found", "err", err)
-		os.Exit(1)
+			slog.Error("migration directory not found", "err", err)
+			os.Exit(1)
 		}
 		applied, err := migrate.Run(context.Background(), dbPool, migDir)
 		if err != nil {
@@ -381,6 +381,9 @@ func main() {
 		catalogH := handler.NewCatalogHandler(dbPool)
 		mux.HandleFunc("/api/v1/public/facilities", enableCORS(catalogH.ListPublicFacilities))
 		mux.HandleFunc("/api/v1/public/service-units", enableCORS(catalogH.ListPublicServiceUnits))
+		// P-03: public slot availability for the booking flow — same
+		// no-auth, minimal-fields contract as the rest of the catalog.
+		mux.HandleFunc("/api/v1/public/schedules", enableCORS(catalogH.ListPublicSchedules))
 		slog.Info("public catalog routes registered")
 	}
 
@@ -455,7 +458,7 @@ func main() {
 		})
 	}
 	handler := router.SecurityHeaders(router.TrustedProxy(router.DenyByDefault(auth.Middleware(provider)(injectAudit(identity.RequirePermission(mux))))))
-	handler = router.LimitRequestBody(256<<10)(handler) // AUDIT-1001: 256KB max request body
+	handler = router.LimitRequestBody(256 << 10)(handler) // AUDIT-1001: 256KB max request body
 	handler = identity.RequestIDMiddleware(handler)
 
 	// AUDIT-1001: configured http.Server with timeouts to prevent

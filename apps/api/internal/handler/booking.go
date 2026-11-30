@@ -144,24 +144,73 @@ func (h *BookingHandler) BookAppointment(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// Capacity check if a schedule is chosen
-	if req.PractitionerScheduleID != "" {
-		var capacityPerSlot int
-		var slotMinutes int
-		var startTime, endTime string
-		err := h.pool.QueryRow(ctx,
-			`SELECT capacity_per_slot, COALESCE(slot_minutes,0), start_time::text, end_time::text
-			 FROM practitioner_schedules WHERE id = $1`,
-			req.PractitionerScheduleID).Scan(&capacityPerSlot, &slotMinutes, &startTime, &endTime)
-		if err != nil {
-			if err == pgx.ErrNoRows {
-				writeError(w, http.StatusBadRequest, "Jadwal praktisi tidak ditemukan.")
-				return
-			}
-			writeError(w, http.StatusInternalServerError, "Gagal memverifikasi jadwal.")
+	// Capacity check — a schedule is mandatory (P-03, Q1). Booking without
+	// choosing a slot is refused here, not just in the UI: the UI can be
+	// bypassed, and a schedule-less booking would carry no capacity limit
+	// at all. The schedule must belong to the requested facility + service
+	// unit, be active, and the appointment must fall on its date, inside
+	// its hours, and exactly on a slot boundary — start_time/end_time used
+	// to be fetched and never used, so a 03:00 booking against a 09:00–12:00
+	// schedule passed as long as the slot was not full.
+	var schedFacilityID, schedServiceUnitID, schedDate, startTime, endTime string
+	var slotMinutes, capacityPerSlot int
+	var schedActive bool
+	err = h.pool.QueryRow(ctx,
+		`SELECT facility_id, service_unit_id, schedule_date::text, start_time::text, end_time::text,
+		        slot_minutes, capacity_per_slot, is_active
+		 FROM practitioner_schedules WHERE id = $1`,
+		req.PractitionerScheduleID).Scan(&schedFacilityID, &schedServiceUnitID, &schedDate,
+		&startTime, &endTime, &slotMinutes, &capacityPerSlot, &schedActive)
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			writeError(w, http.StatusBadRequest, "Jadwal praktisi tidak ditemukan.")
 			return
 		}
+		writeError(w, http.StatusInternalServerError, "Gagal memverifikasi jadwal.")
+		return
+	}
+	if !schedActive {
+		writeError(w, http.StatusBadRequest, "Jadwal tidak aktif.")
+		return
+	}
+	if schedFacilityID != req.FacilityID || schedServiceUnitID != req.ServiceUnitID {
+		writeError(w, http.StatusBadRequest, "Jadwal tidak sesuai dengan fasilitas atau layanan yang dipilih.")
+		return
+	}
 
+	// The submitted instant is compared in WIB: the schedule's date and
+	// hours are WIB wall-clock values, and an RFC3339 instant that reads
+	// as "tomorrow 02:00 UTC" is "tomorrow 09:00 WIB" — the same booking.
+	aptWIB := aptTime.In(serviceDayWIB)
+	if aptWIB.Format("2006-01-02") != schedDate {
+		writeError(w, http.StatusBadRequest, "Tanggal janji temu tidak sesuai dengan jadwal yang dipilih.")
+		return
+	}
+	startMin, err := parseDayMinutes(startTime)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Gagal memverifikasi jadwal.")
+		return
+	}
+	endMin, err := parseDayMinutes(endTime)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Gagal memverifikasi jadwal.")
+		return
+	}
+	if slotMinutes <= 0 {
+		writeError(w, http.StatusInternalServerError, "Gagal memverifikasi jadwal.")
+		return
+	}
+	aptMin := aptWIB.Hour()*60 + aptWIB.Minute()
+	if aptMin < startMin || aptMin+slotMinutes > endMin {
+		writeError(w, http.StatusBadRequest, "Waktu janji temu di luar jam layanan jadwal yang dipilih.")
+		return
+	}
+	if (aptMin-startMin)%slotMinutes != 0 {
+		writeError(w, http.StatusBadRequest, "Waktu janji temu harus tepat pada jam slot yang tersedia.")
+		return
+	}
+
+	{
 		var slotFrom time.Time
 		slotFrom, _ = time.Parse(time.RFC3339, req.AppointmentTime)
 		slotTo := slotFrom.Add(time.Duration(slotMinutes) * time.Minute)
@@ -250,10 +299,11 @@ func validateBookAppointment(req BookAppointmentRequest) error {
 	if _, err := uuid.Parse(req.ServiceUnitID); err != nil {
 		return fmt.Errorf("ID unit layanan tidak valid.")
 	}
-	if req.PractitionerScheduleID != "" {
-		if _, err := uuid.Parse(req.PractitionerScheduleID); err != nil {
-			return fmt.Errorf("ID jadwal praktisi tidak valid.")
-		}
+	if req.PractitionerScheduleID == "" {
+		return fmt.Errorf("Jadwal wajib dipilih.")
+	}
+	if _, err := uuid.Parse(req.PractitionerScheduleID); err != nil {
+		return fmt.Errorf("ID jadwal praktisi tidak valid.")
 	}
 	if strings.TrimSpace(req.PatientDisplayName) == "" {
 		return fmt.Errorf("Nama pasien wajib diisi.")
