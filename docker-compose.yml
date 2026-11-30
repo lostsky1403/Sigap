@@ -116,6 +116,12 @@ services:
       # Environment marker. Drives the API's fail-fast guards: dev-only flags
       # are rejected outside "local", and non-local requires TLS confirmation.
       SIGAP_ENV: ${SIGAP_ENV:-local}
+      # Listen host the API binds. The container is reached on the Docker
+      # network (web proxies to api:8080), so it must listen on 0.0.0.0 here.
+      # The boot guard still refuses this when dev capabilities are armed in
+      # local mode — for dev-identity work run the API bare-metal on loopback
+      # (see CONTRIBUTING.md) instead of compose.
+      SIGAP_API_HOST: ${SIGAP_API_HOST:-0.0.0.0}
       # Confirms TLS is terminated by the edge proxy in front of the API.
       # Required to be "true" when SIGAP_ENV is staging/production.
       SIGAP_TLS_TERMINATED: ${SIGAP_TLS_TERMINATED:-false}
