@@ -163,7 +163,10 @@
 			phone: facility.phone ?? '',
 			total_beds: String(facility.total_beds ?? 0),
 			available_beds: String(facility.available_beds ?? 0),
-			short_code: facility.short_code ?? ''
+			short_code: facility.short_code ?? '',
+			latitude: facility.latitude == null ? '' : String(facility.latitude),
+			longitude: facility.longitude == null ? '' : String(facility.longitude),
+			is_demo: facility.is_demo ?? false
 		};
 		saveError = '';
 		editorOpen = true;

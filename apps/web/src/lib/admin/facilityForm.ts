@@ -26,6 +26,7 @@
  */
 
 import { facilityTypeLabel } from '$lib/citizen/facilityType';
+import type { FacilityInput } from '$lib/api/endpoints/admin';
 
 /** Mirrors validFacilityTypes. */
 export const FACILITY_TYPES = ['rumah_sakit', 'puskesmas'] as const;
@@ -58,6 +59,19 @@ export interface FacilityFormValues {
 	total_beds: string;
 	available_beds: string;
 	short_code: string;
+	/**
+	 * Kept as strings like the bed counts: empty means "not set", which the
+	 * request builders translate to JSON null, and Go decodes to a nil
+	 * *float64 — the column stays NULL and the facility stays out of
+	 * /facilities/nearby until both coordinates are set.
+	 */
+	latitude: string;
+	longitude: string;
+	/**
+	 * False = a real facility, shown in the public catalog and /nearby.
+	 * True = a demo/synthetic row, excluded from both by default.
+	 */
+	is_demo: boolean;
 }
 
 export type FacilityFormErrors = Partial<Record<keyof FacilityFormValues, string>>;
@@ -73,7 +87,10 @@ export function blankFacility(): FacilityFormValues {
 		phone: '',
 		total_beds: '0',
 		available_beds: '0',
-		short_code: ''
+		short_code: '',
+		latitude: '',
+		longitude: '',
+		is_demo: false
 	};
 }
 
@@ -90,6 +107,25 @@ function parseBedCount(value: string): number {
 	if (trimmed === '') return Number.NaN;
 	const parsed = Number(trimmed);
 	return Number.isInteger(parsed) ? parsed : Number.NaN;
+}
+
+/**
+ * Parses one coordinate field.
+ *
+ * Empty means "not set" (undefined), which the request builders send as
+ * JSON null — matching Go, where a nil *float64 leaves the column NULL.
+ * A lone coordinate is valid on both sides: Go's `validateCoordinates`
+ * accepts it, and the row simply stays out of /facilities/nearby until both
+ * are set, so the client must not demand the pair.
+ */
+function parseCoordinate(value: string): number | undefined {
+	const trimmed = value.trim();
+	if (trimmed === '') return undefined;
+	// Indonesian decimal comma: "-6,2088" means the same as "-6.2088".
+	// `Number` only understands the dot, so the comma is normalized here
+	// rather than rejecting a value the operator wrote correctly.
+	const parsed = Number(trimmed.replace(',', '.'));
+	return Number.isFinite(parsed) ? parsed : Number.NaN;
 }
 
 /**
@@ -169,6 +205,31 @@ export function validateFacilityForm(
 		errors.short_code = 'Kode singkat wajib diisi.';
 	}
 
+	// The range rule mirrors Go's `validateCoordinates` and the CHECK
+	// constraints `facilities_latitude_range` / `facilities_longitude_range`
+	// from migration 0016, including the exact messages, so an operator who
+	// fixes the client-side error never meets a different server-side one.
+	// Coordinates are optional in both modes and a lone one is accepted, so
+	// only a field that is actually filled is checked.
+	const latitude = parseCoordinate(values.latitude);
+	const longitude = parseCoordinate(values.longitude);
+
+	if (latitude !== undefined) {
+		if (Number.isNaN(latitude)) {
+			errors.latitude = 'Lintang harus berupa angka.';
+		} else if (latitude < -90 || latitude > 90) {
+			errors.latitude = 'Lintang harus di antara -90 dan 90.';
+		}
+	}
+
+	if (longitude !== undefined) {
+		if (Number.isNaN(longitude)) {
+			errors.longitude = 'Bujur harus berupa angka.';
+		} else if (longitude < -180 || longitude > 180) {
+			errors.longitude = 'Bujur harus di antara -180 dan 180.';
+		}
+	}
+
 	return errors;
 }
 
@@ -191,6 +252,12 @@ export function isFacilityFormValid(
  * An empty bed field becomes 0 rather than NaN, because `JSON.stringify(NaN)`
  * produces `null` and Go's `int` decode rejects null with a type error instead
  * of the validation message naming the real problem.
+ *
+ * Coordinates are the opposite case: an empty field becomes JSON null, which
+ * Go decodes to a nil *float64 and the column stays NULL — exactly "no
+ * coordinates yet". `is_demo` is always sent (false by default), because a
+ * real facility is the default an operator onboards and the column is
+ * NOT NULL.
  */
 export function toFacilityCreateRequest(values: FacilityFormValues): {
 	name: string;
@@ -203,6 +270,9 @@ export function toFacilityCreateRequest(values: FacilityFormValues): {
 	total_beds: number;
 	available_beds: number;
 	short_code: string;
+	latitude: number | null;
+	longitude: number | null;
+	is_demo: boolean;
 } {
 	return {
 		name: values.name.trim(),
@@ -214,7 +284,10 @@ export function toFacilityCreateRequest(values: FacilityFormValues): {
 		phone: values.phone.trim(),
 		total_beds: parseBedCount(values.total_beds) || 0,
 		available_beds: parseBedCount(values.available_beds) || 0,
-		short_code: values.short_code.trim()
+		short_code: values.short_code.trim(),
+		latitude: parseCoordinate(values.latitude) ?? null,
+		longitude: parseCoordinate(values.longitude) ?? null,
+		is_demo: values.is_demo
 	};
 }
 
@@ -227,19 +300,33 @@ export function toFacilityCreateRequest(values: FacilityFormValues): {
  * the short code. If the row changed underneath them in the meantime, their
  * edit would silently revert someone else's change. Sending only the diff makes
  * the update mean what it says.
+ *
+ * One field cannot be cleared this way, and the diff drops it rather than
+ * pretending otherwise: a JSON null decodes in Go to a nil *float64, which the
+ * PATCH handler reads as "untouched", and a body of only nulls is rejected as
+ * "no fields". So clearing a stored coordinate leaves the stored value in
+ * place — the page re-reads the row after save and the operator sees the old
+ * value still there. Clearing coordinates needs a dedicated API change, not a
+ * form that claims it worked.
  */
 export function toFacilityUpdateRequest(
 	values: FacilityFormValues,
 	original: FacilityFormValues
-): Record<string, string | number> {
+): Partial<FacilityInput> {
 	const next = toFacilityCreateRequest(values);
 	const before = toFacilityCreateRequest(original);
-	const body: Record<string, string | number> = {};
+	const body: Partial<FacilityInput> = {};
 
 	for (const key of Object.keys(next) as (keyof typeof next)[]) {
 		if (next[key] !== before[key]) {
-			body[key] = next[key];
+			(body as Record<string, string | number | boolean | null>)[key] = next[key];
 		}
 	}
+
+	// See the block comment above: null means "untouched" to the PATCH
+	// handler, so a cleared coordinate must not be sent at all.
+	if (body.latitude === null) delete body.latitude;
+	if (body.longitude === null) delete body.longitude;
+
 	return body;
 }

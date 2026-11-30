@@ -4,6 +4,8 @@ import {
 	FORBIDDEN_PHONE_CHARACTERS,
 	hasForbiddenPhoneCharacter,
 	isFacilityFormValid,
+	toFacilityCreateRequest,
+	toFacilityUpdateRequest,
 	validateFacilityForm,
 	type FacilityFormValues
 } from './facilityForm';
@@ -193,5 +195,126 @@ describe('bed counts cannot be negative or contradictory', () => {
 		expect(
 			validateFacilityForm(validForm({ total_beds: '5', available_beds: '5' }), 'create')
 		).toEqual({});
+	});
+});
+
+/**
+ * P-04: coordinates are the reason a facility created through the UI could
+ * never appear in /facilities/nearby. The range rule is Go's
+ * `validateCoordinates` and migration 0016's CHECK constraints, message for
+ * message — a client rule with different bounds would let the operator past
+ * the form only to be refused by the server, or refuse coordinates the
+ * server accepts.
+ *
+ * The optional-ness matters as much as the range: Go accepts a lone
+ * coordinate (the row stays out of /nearby until both are set), so the
+ * client must not demand the pair either.
+ */
+describe('coordinates follow the server range rule, and are optional', () => {
+	it('accepts empty coordinates in both modes', () => {
+		expect(validateFacilityForm(validForm(), 'create')).toEqual({});
+		expect(
+			validateFacilityForm({ ...blankFacility(), name: 'Klinik Baru' }, 'update')
+		).toEqual({});
+	});
+
+	it('accepts the boundary values', () => {
+		expect(
+			validateFacilityForm(validForm({ latitude: '-90', longitude: '-180' }), 'create')
+		).toEqual({});
+		expect(
+			validateFacilityForm(validForm({ latitude: '90', longitude: '180' }), 'create')
+		).toEqual({});
+	});
+
+	it('rejects out-of-range values with the server message', () => {
+		expect(validateFacilityForm(validForm({ latitude: '90.0001' }), 'create').latitude).toBe(
+			'Lintang harus di antara -90 dan 90.'
+		);
+		expect(validateFacilityForm(validForm({ latitude: '-90.5' }), 'create').latitude).toBe(
+			'Lintang harus di antara -90 dan 90.'
+		);
+		expect(validateFacilityForm(validForm({ longitude: '180.1' }), 'create').longitude).toBe(
+			'Bujur harus di antara -180 dan 180.'
+		);
+		expect(validateFacilityForm(validForm({ longitude: '-181' }), 'create').longitude).toBe(
+			'Bujur harus di antara -180 dan 180.'
+		);
+	});
+
+	it('rejects non-numeric input instead of sending it to the server', () => {
+		expect(validateFacilityForm(validForm({ latitude: 'abc' }), 'create').latitude).toBe(
+			'Lintang harus berupa angka.'
+		);
+		expect(validateFacilityForm(validForm({ longitude: 'nol' }), 'create').longitude).toBe(
+			'Bujur harus berupa angka.'
+		);
+	});
+
+	it('accepts an Indonesian decimal comma', () => {
+		expect(validateFacilityForm(validForm({ latitude: '-6,2088' }), 'create')).toEqual({});
+		expect(toFacilityCreateRequest(validForm({ latitude: '-6,2088' })).latitude).toBe(
+			-6.2088
+		);
+	});
+
+	it('accepts a lone coordinate, like the server does', () => {
+		expect(validateFacilityForm(validForm({ latitude: '-6.2088' }), 'create')).toEqual({});
+		expect(validateFacilityForm(validForm({ longitude: '106.8456' }), 'create')).toEqual(
+			{}
+		);
+	});
+
+	it('checks coordinates on update too, when they are filled', () => {
+		expect(
+			validateFacilityForm(
+				{ ...blankFacility(), name: 'Klinik Baru', latitude: '200' },
+				'update'
+			).latitude
+		).toBe('Lintang harus di antara -90 dan 90.');
+	});
+});
+
+describe('the request builders carry latitude, longitude, and is_demo', () => {
+	it('create sends coordinates as numbers, and null when unset', () => {
+		const body = toFacilityCreateRequest(
+			validForm({ latitude: '-6.2088', longitude: '106.8456' })
+		);
+		expect(body.latitude).toBe(-6.2088);
+		expect(body.longitude).toBe(106.8456);
+
+		const unset = toFacilityCreateRequest(validForm());
+		expect(unset.latitude).toBeNull();
+		expect(unset.longitude).toBeNull();
+	});
+
+	it('create always sends is_demo, false by default', () => {
+		expect(toFacilityCreateRequest(validForm()).is_demo).toBe(false);
+		expect(toFacilityCreateRequest(validForm({ is_demo: true })).is_demo).toBe(true);
+	});
+
+	it('update sends only the coordinates that changed', () => {
+		const before = validForm({ latitude: '-6.2088', longitude: '106.8456' });
+		const after = { ...before, latitude: '-6.3' };
+		expect(toFacilityUpdateRequest(after, before)).toEqual({ latitude: -6.3 });
+		expect(toFacilityUpdateRequest(before, before)).toEqual({});
+	});
+
+	it('update drops a cleared coordinate instead of sending null', () => {
+		// The PATCH handler reads a null *float64 as "untouched" and rejects
+		// a body of only nulls as "no fields", so sending the null would
+		// either silently keep the old value or fail the save — both worse
+		// than not sending it. Clearing needs an API change.
+		const before = validForm({ latitude: '-6.2088', longitude: '106.8456' });
+		const cleared = { ...before, latitude: '' };
+		expect(toFacilityUpdateRequest(cleared, before)).toEqual({});
+	});
+
+	it('update sends an is_demo flip, and omits it when unchanged', () => {
+		const before = validForm({ is_demo: false });
+		expect(toFacilityUpdateRequest({ ...before, is_demo: true }, before)).toEqual({
+			is_demo: true
+		});
+		expect(toFacilityUpdateRequest(before, before)).toEqual({});
 	});
 });
