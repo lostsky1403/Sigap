@@ -37,6 +37,7 @@ var Registry = []Route{
 	{Method: http.MethodGet, Path: "/api/v1/facilities/nearby"},
 	{Method: http.MethodGet, Path: "/api/v1/public/facilities"},
 	{Method: http.MethodGet, Path: "/api/v1/public/service-units"},
+	{Method: http.MethodGet, Path: "/api/v1/public/schedules"},
 	{Method: http.MethodGet, Path: "/api/v1/patient/status"},
 	{Method: http.MethodGet, Path: "/api/v1/patient/appointments"},
 	{Method: http.MethodGet, Path: "/api/v1/admin/facilities", RequiredPolicy: "facility.read"},
