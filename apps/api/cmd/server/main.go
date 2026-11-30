@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -146,6 +147,29 @@ func registerPublicCatalogRoutes(mux *http.ServeMux, catalogH *handler.CatalogHa
 	mux.HandleFunc("/api/v1/public/schedules", enableCORS(catalogH.ListPublicSchedules))
 }
 
+// resolveListenAddr returns the address the API listens on, from
+// SIGAP_API_HOST and SIGAP_API_PORT.
+//
+// The host defaults to 127.0.0.1 (loopback). That default is load-bearing:
+// GuardDevNetworkBinding assumes an unset SIGAP_API_HOST means loopback,
+// but main() previously bound ":port" (all interfaces) while the guard
+// validated a variable nothing read — so the guard was vacuous and a dev
+// process with dev capabilities armed was reachable from the network.
+// Docker deployments must set SIGAP_API_HOST explicitly (0.0.0.0) because
+// the container is reached on the Docker network; the boot guard refuses
+// that combination when dev capabilities are armed in local mode.
+func resolveListenAddr() string {
+	host := strings.TrimSpace(os.Getenv("SIGAP_API_HOST"))
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	port := strings.TrimSpace(os.Getenv("SIGAP_API_PORT"))
+	if port == "" {
+		port = "8080"
+	}
+	return net.JoinHostPort(host, port)
+}
+
 // main wires the production-ready (for scaffold) queue endpoint with
 // early anti-spam rate limiting + service layer.
 // The real heavy logic will be delegated to the Rust gRPC engine in later phases.
@@ -187,10 +211,7 @@ func main() {
 		"engine_fallback", os.Getenv("SIGAP_ENGINE_FALLBACK"),
 	)
 
-	port := os.Getenv("SIGAP_API_PORT")
-	if port == "" {
-		port = "8080"
-	}
+	listenAddr := resolveListenAddr()
 
 	// Rate limiter (enhanced anti-spam):
 	// 1 nomor HP maksimal 2 antrean per hari per fasilitas.
@@ -454,7 +475,7 @@ func main() {
 		slog.Warn("admin handler skipped: no database connection")
 	}
 
-	slog.Info("sigap-api listening", "port", port,
+	slog.Info("sigap-api listening", "addr", listenAddr,
 		"rate_limit", "2 per hari per (HP + faskes)",
 		"engine", engineAddr,
 		"traceability", "processing_time from Rust gRPC in µs")
@@ -477,7 +498,7 @@ func main() {
 	// AUDIT-1001: configured http.Server with timeouts to prevent
 	// slowloris and resource exhaustion.
 	srv := &http.Server{
-		Addr:              ":" + port,
+		Addr:              listenAddr,
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
