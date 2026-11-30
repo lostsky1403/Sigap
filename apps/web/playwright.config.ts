@@ -11,7 +11,7 @@ import { defineConfig, devices } from '@playwright/test';
  */
 
 /** Production origin that must never be targeted by an E2E run. */
-export const PRODUCTION_ORIGIN = 'https://sigap.chaerulchalik.web.id';
+export const PRODUCTION_ORIGIN = 'https://sigap.chaerul.tech';
 
 /** Hosts an E2E run is permitted to target. */
 const ALLOWED_E2E_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);

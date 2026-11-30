@@ -755,7 +755,7 @@ test.describe('citizen pages stay inside the local origin', () => {
 		const host = new URL(baseURL as string).host;
 		for (const url of requested) {
 			expect(url, `${url} must stay on the local origin`).toContain(host);
-			expect(url).not.toContain('chaerulchalik');
+			expect(url).not.toContain('chaerul.tech');
 		}
 	});
 });

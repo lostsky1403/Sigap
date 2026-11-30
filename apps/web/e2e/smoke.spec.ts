@@ -142,7 +142,7 @@ test.describe('local seeded stack: backend-backed read', () => {
 			expect(url, `${url} must stay on the local origin`).toContain(
 				new URL(baseURL as string).host
 			);
-			expect(url).not.toContain('chaerulchalik');
+			expect(url).not.toContain('chaerul.tech');
 		}
 	});
 });

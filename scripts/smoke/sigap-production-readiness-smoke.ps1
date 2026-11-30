@@ -98,7 +98,7 @@
 
     SAFETY. Both targets MUST be loopback. A non-loopback target is rejected
     before any request is made (fail closed), so this script can never be pointed
-    at production by accident. It never contacts https://sigap.chaerulchalik.web.id.
+    at production by accident. It never contacts https://sigap.chaerul.tech.
 
     Exit codes: 0 all checks pass; 1 an assertion failed; 2 parameter/precondition
     failure (bad target, missing DATABASE_URL, or the local identity selector is
