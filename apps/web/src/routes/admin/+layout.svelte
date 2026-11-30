@@ -2,6 +2,23 @@
 	import { page } from '$app/stores';
 	import AdminShell from '$lib/admin/AdminShell.svelte';
 	import { ADMIN_DESTINATIONS, isActiveDestination } from '$lib/admin/navigation';
+	import type { LayoutData } from './$types';
+
+	/**
+	 * The one server fact this layout needs: whether the development-preview
+	 * banner may render (`showDevBanner`, from `+layout.server.ts`). It is
+	 * true only under `SIGAP_ENV=local`; in production, staging, or when
+	 * the variable is unset it is false, and the banner is gone.
+	 *
+	 * Nothing else from the server is declared here on purpose. SvelteKit
+	 * passes layout data to every layout, and an undeclared prop is simply
+	 * ignored, so an admin page that later needs `hasSession` will declare
+	 * it in its own file. The root layout above already reads it, and
+	 * `hasSession` remains the only session fact the client ever sees.
+	 */
+	export let data: LayoutData;
+
+	$: showDevBanner = data.showDevBanner ?? false;
 
 	/**
 	 * The document title, derived from the same nav table the sidebar renders.
@@ -39,11 +56,10 @@
 	data with which to answer it early. Hiding the sidebar on a 403 would also
 	leave an operator with no way to reach a page they do have access to.
 
-	`data` is intentionally not declared. SvelteKit passes layout data to every
-	layout, and an undeclared prop is simply ignored, so an admin page that later
-	needs `hasSession` will declare it in its own file. The root layout above
-	already reads it, and `hasSession` remains the only session fact the client
-	ever sees.
+	`data` is declared for exactly one boolean, `showDevBanner` (see the
+	script block): the development-preview banner below renders only
+	under `SIGAP_ENV=local`, so a production operator is never told they
+	are using a test identity. No other server fact is declared here.
 
 	The layout slot belongs INSIDE the shell, not beside it. `AdminShell` renders
 	its own `<slot />` in the content column, so passing it children is what puts
@@ -65,11 +81,19 @@
 
 		Deliberately not dismissible. A banner an operator can close is a banner
 		that is gone by the time they screenshot a page for someone else.
+
+		Gated on `showDevBanner` (`+layout.server.ts`): the statement below is
+		true only while the dev-identity affordance is armed, which is only
+		under `SIGAP_ENV=local`. In production or staging — or when the
+		variable is unset — the banner does not render at all, so a real
+		operator is never greeted as a test identity.
 	-->
-	<div class="sigap-admin-devbar" role="note" data-testid="admin-dev-banner">
-		Pratinjau pengembangan — layar admin berjalan sebagai identitas uji coba
-		(<code>local-global-super-admin</code>), bukan sesi pengguna sungguhan.
-	</div>
+	{#if showDevBanner}
+		<div class="sigap-admin-devbar" role="note" data-testid="admin-dev-banner">
+			Pratinjau pengembangan — layar admin berjalan sebagai identitas uji coba
+			(<code>local-global-super-admin</code>), bukan sesi pengguna sungguhan.
+		</div>
+	{/if}
 	<slot />
 </AdminShell>
 
