@@ -16,6 +16,7 @@
 	import {
 		bookAppointment,
 		listPublicFacilities,
+		listPublicSchedules,
 		listPublicServiceUnits
 	} from '$lib/api/endpoints/public';
 	import { isAbort, type ApiError } from '$lib/api/errors';
@@ -23,6 +24,7 @@
 	import type {
 		BookAppointmentResult,
 		PublicFacility,
+		PublicScheduleSlot,
 		PublicServiceUnit
 	} from '$lib/api/types/api';
 	import {
@@ -67,10 +69,60 @@
 
 	let facilityId = '';
 	let serviceUnitId = '';
-	let appointmentTime = '';
 	let patientName = '';
 	let patientPhone = '';
 	let notes = '';
+
+	/* ---------------- slots (P-03) ---------------- */
+
+	/*
+		Booking is slot-first: the citizen picks a date, then a slot from the
+		schedule rows for that facility + unit + day. There is no free time
+		input anymore — a typed time could land off-grid, outside the hours,
+		or on a day the service is closed, and the citizen would only learn
+		that after submitting. The slot list is the schedule, shown honestly:
+		each slot carries its remaining capacity, a full slot is disabled
+		rather than offered, and a day with no rows at all is a closed day,
+		not an empty list the citizen has to interpret.
+	*/
+	let slotDate = '';
+	let slots: PublicScheduleSlot[] = [];
+	let slotsState: 'idle' | LoadState = 'idle';
+	let slotsError: ApiError | null = null;
+	/** Discards a slow earlier availability response when a newer one exists. */
+	let slotRequestId = 0;
+
+	/** The slot the citizen picked, as its schedule id + start time. */
+	let selectedScheduleId = '';
+	let selectedSlotStart = '';
+
+	/** A draft-restored slot waiting for its date's list to arrive. */
+	let pendingSlotStart = '';
+	let pendingScheduleId = '';
+	let pendingSlotUnit = '';
+
+	$: selectedSlot =
+		slots.find(
+			(s) => s.schedule_id === selectedScheduleId && s.start_time === selectedSlotStart
+		) ?? null;
+
+	/*
+		The instant that gets submitted, derived from the picked slot rather
+		than typed. Local "YYYY-MM-DDTHH:mm": the slot times are WIB wall
+		clock and the citizen's device is read in its local zone, the same
+		convention the old datetime-local input used. `submit()` converts it
+		to RFC3339 UTC; the server converts it back to WIB before comparing
+		it against the schedule's date and hours.
+	*/
+	$: appointmentTime =
+		slotDate && selectedSlot ? `${slotDate}T${selectedSlot.start_time}` : '';
+
+	/** Today in the device's local zone, the earliest bookable date. */
+	const minSlotDate = (() => {
+		const now = new Date();
+		const pad = (n: number) => String(n).padStart(2, '0');
+		return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+	})();
 
 	/* ---------------- form state ---------------- */
 
@@ -98,7 +150,9 @@
 	function readDraft(): {
 		facilityId: string;
 		serviceUnitId: string;
-		appointmentTime: string;
+		slotDate: string;
+		slotStart: string;
+		scheduleId: string;
 		patientName: string;
 		patientPhone: string;
 		notes: string;
@@ -110,13 +164,24 @@
 			const parsed: unknown = JSON.parse(raw);
 			if (!parsed || typeof parsed !== 'object') return null;
 			const draft = parsed as Record<string, unknown>;
+			const asString = (v: unknown) => (typeof v === 'string' ? v : '');
+			/*
+				Old drafts stored a single `appointmentTime` ("YYYY-MM-DDTHH:mm").
+				The date and the slot start it carries are still the same choice,
+				so they restore through the same path — the schedule id cannot be
+				recovered from it, and the slot is re-matched by start time once
+				the list arrives.
+			*/
+			const legacyTime = asString(draft.appointmentTime);
 			return {
-				facilityId: typeof draft.facilityId === 'string' ? draft.facilityId : '',
-				serviceUnitId: typeof draft.serviceUnitId === 'string' ? draft.serviceUnitId : '',
-				appointmentTime: typeof draft.appointmentTime === 'string' ? draft.appointmentTime : '',
-				patientName: typeof draft.patientName === 'string' ? draft.patientName : '',
-				patientPhone: typeof draft.patientPhone === 'string' ? draft.patientPhone : '',
-				notes: typeof draft.notes === 'string' ? draft.notes : ''
+				facilityId: asString(draft.facilityId),
+				serviceUnitId: asString(draft.serviceUnitId),
+				slotDate: asString(draft.slotDate) || legacyTime.slice(0, 10),
+				slotStart: asString(draft.slotStart) || legacyTime.slice(11, 16),
+				scheduleId: asString(draft.scheduleId),
+				patientName: asString(draft.patientName),
+				patientPhone: asString(draft.patientPhone),
+				notes: asString(draft.notes)
 			};
 		} catch {
 			return null;
@@ -131,7 +196,9 @@
 				JSON.stringify({
 					facilityId,
 					serviceUnitId,
-					appointmentTime,
+					slotDate,
+					slotStart: selectedSlotStart,
+					scheduleId: selectedScheduleId,
 					patientName,
 					patientPhone,
 					notes
@@ -317,6 +384,114 @@
 		serviceUnits = [];
 	}
 
+	/* ---------------- slot loading ---------------- */
+
+	/**
+	 * Loads the bookable slots for a facility + unit + WIB date, discarding
+	 * stale responses the same way the service-unit loader does.
+	 *
+	 * An empty `slots` array is a loaded answer (the service is closed that
+	 * day), not a failure — it must land in `ready` with zero rows, or the
+	 * page would show a loading spinner where it should show the closed-day
+	 * message.
+	 */
+	async function loadSchedules(forFacilityId: string, forServiceUnitId: string, forDate: string) {
+		const id = ++slotRequestId;
+		if (!forFacilityId || !forServiceUnitId || !forDate) {
+			slots = [];
+			slotsState = 'idle';
+			return;
+		}
+		slotsState = 'loading';
+		slotsError = null;
+		const outcome = await listPublicSchedules(forFacilityId, forServiceUnitId, forDate);
+		if (id !== slotRequestId) return;
+		if (outcome.ok) {
+			slots = outcome.data.slots;
+			slotsState = 'ready';
+			slotsError = null;
+			restorePendingSlot(forServiceUnitId);
+		} else if (!isAbort(outcome.error)) {
+			slots = [];
+			slotsState = 'error';
+			slotsError = outcome.error;
+		}
+	}
+
+	$: if (validServiceUnitId && slotDate) {
+		void loadSchedules(facilityId, validServiceUnitId, slotDate);
+	}
+	/*
+		When the unit or the date goes away, the slot list goes with it — and
+		so does the picked slot, which belonged to that unit on that date.
+		Keeping it would submit a schedule for a unit the citizen no longer
+		has selected.
+	*/
+	$: if (!validServiceUnitId || !slotDate) {
+		slotRequestId += 1;
+		slots = [];
+		slotsState = 'idle';
+		selectedScheduleId = '';
+		selectedSlotStart = '';
+	}
+
+	/**
+	 * Re-selects a draft-restored slot once its date's list has arrived.
+	 *
+	 * The schedule id is preferred (it is the exact row), the start time is
+	 * the fallback for old drafts that never stored one. The unit must match
+	 * the draft's unit: without that, a re-picked unit could auto-select a
+	 * same-clock-time slot the citizen never chose. A slot that has filled
+	 * up since the draft was saved is not resurrected — the citizen picks
+	 * again from what is actually available.
+	 *
+	 * The pending values are consumed on the first list that arrives for any
+	 * unit, matched or not — a stale pending must not survive to ambush a
+	 * later unit change.
+	 */
+	function restorePendingSlot(forServiceUnitId: string) {
+		if (!pendingSlotStart) return;
+		if (forServiceUnitId === pendingSlotUnit) {
+			const match =
+				slots.find(
+					(s) =>
+						s.start_time === pendingSlotStart &&
+						(!pendingScheduleId || s.schedule_id === pendingScheduleId) &&
+						s.available
+				) ?? slots.find((s) => s.start_time === pendingSlotStart && s.available);
+			if (match) {
+				selectedScheduleId = match.schedule_id;
+				selectedSlotStart = match.start_time;
+			}
+		}
+		pendingSlotStart = '';
+		pendingScheduleId = '';
+		pendingSlotUnit = '';
+	}
+
+	/** A new date means a new list, and the old pick does not carry over. */
+	function onSlotDateChanged() {
+		selectedScheduleId = '';
+		selectedSlotStart = '';
+		const nextErrors = { ...fieldErrors };
+		delete nextErrors.slot;
+		fieldErrors = nextErrors;
+		submitFailure = null;
+	}
+
+	function selectSlot(slot: PublicScheduleSlot) {
+		selectedScheduleId = slot.schedule_id;
+		selectedSlotStart = slot.start_time;
+		const nextErrors = { ...fieldErrors };
+		delete nextErrors.slot;
+		fieldErrors = nextErrors;
+	}
+
+	/** "09:00" renders as "09.00": Indonesian clock, not a colon. */
+	function formatClock(hhmm: string): string {
+		return hhmm.replace(':', '.');
+	}
+
 	/* ---------------- submit ---------------- */
 
 	function validate(): Record<string, string> {
@@ -348,10 +523,30 @@
 			return errors;
 		}
 
-		// Step 3 is now on screen, so all three of its fields are fair to
-		// report together.
+		// Step 3 is now on screen, so its fields are fair to report together.
+		// The date comes before the slot: without a date there is no list to
+		// pick from, and without a slot there is no booking — the server
+		// refuses a schedule-less booking (P-03, Q1), so the client must not
+		// let one reach it.
+		const dateError = validateRequired(slotDate, 'Tanggal kunjungan');
+		if (dateError) {
+			errors.slot_date = dateError;
+			return errors;
+		}
+		const slotError = validateRequired(selectedScheduleId, 'Jam kunjungan');
+		if (slotError) {
+			errors.slot = slotError;
+			return errors;
+		}
+		/*
+			The composed time is derived from the picked slot, so it can only
+			fail here on a boundary race (the slot's start passed between
+			picking and submitting). The message attaches to the slot group —
+			the time has no field of its own anymore — and the citizen
+			re-picks from the reloaded list.
+		*/
 		const timeError = validateAppointmentTime(appointmentTime);
-		if (timeError) errors.appointment_time = timeError;
+		if (timeError) errors.slot = timeError;
 		const nameError = validateName(patientName);
 		if (nameError) errors.patient_display_name = nameError;
 		const phoneError = validatePhone(patientPhone);
@@ -404,6 +599,8 @@
 		const nextErrors = { ...fieldErrors };
 		delete nextErrors.facility_id;
 		delete nextErrors.service_unit_id;
+		delete nextErrors.slot_date;
+		delete nextErrors.slot;
 		fieldErrors = nextErrors;
 		// A failure message about the previous attempt is stale as soon as the
 		// selection behind it changes.
@@ -449,15 +646,17 @@
 		const outcome = await bookAppointment({
 			facilityId,
 			serviceUnitId: validServiceUnitId,
+			practitionerScheduleId: selectedScheduleId,
 			patientName: patientName.trim(),
 			patientPhone: patientPhone.trim(),
 			/*
-				RFC3339 UTC, not the raw control value. `datetime-local` yields a
-				zoneless "YYYY-MM-DDTHH:mm" and the backend parses RFC3339, so
-				sending it verbatim fails with "Format waktu janji temu tidak
-				valid". Converting here also means the time shown in the summary
-				is the instant that gets stored, rather than two differently
-				zoned readings of one booking.
+				RFC3339 UTC, not the raw control value. The picked slot is a
+				WIB wall-clock time ("YYYY-MM-DDTHH:mm" in the device's local
+				zone) and the backend parses RFC3339, so sending it verbatim
+				fails with "Format waktu janji temu tidak valid". Converting
+				here also means the time shown in the summary is the instant
+				that gets stored, rather than two differently zoned readings
+				of one booking.
 			*/
 			appointmentTime: new Date(appointmentTime).toISOString()
 		});
@@ -550,6 +749,14 @@
 		fieldErrors = {};
 		copyHint = '';
 		copied = false;
+		/*
+			The slot just booked may be full now, so the pick is dropped and
+			the list reloaded — a second booking from a stale list would only
+			learn the slot is gone after submitting.
+		*/
+		selectedScheduleId = '';
+		selectedSlotStart = '';
+		if (validServiceUnitId && slotDate) void loadSchedules(facilityId, validServiceUnitId, slotDate);
 	}
 
 	$: deepLink = result ? checkInDeepLink(result.checkin_code) : '/appointments/check-in';
@@ -606,7 +813,17 @@
 					facilityId = draft.facilityId;
 					serviceUnitId = draft.serviceUnitId;
 				}
-				appointmentTime = draft.appointmentTime;
+				/*
+					The date restores directly; the slot itself is restored by
+					`restorePendingSlot` once that date's list arrives, so a
+					slot that filled up while the citizen was away is not
+					resurrected. The pending unit is stored alongside so the
+					restore only fires for the draft's own unit.
+				*/
+				slotDate = draft.slotDate;
+				pendingSlotStart = draft.slotStart;
+				pendingScheduleId = draft.scheduleId;
+				pendingSlotUnit = draft.serviceUnitId;
 				patientName = draft.patientName;
 				patientPhone = draft.patientPhone;
 				notes = draft.notes;
@@ -873,34 +1090,119 @@
 			>
 				<legend class="sigap-booking__step-title">3. Waktu + data</legend>
 
+				<!--
+					The date first: there is no slot list without one. `min` is
+					today in the device's local zone — the server refuses past
+					dates with 400 as well, so a hand-edited value cannot
+					sneak a past day through.
+				-->
 				<Field
-					id="sigap-booking-appointment_time"
-					label="Waktu janji temu"
+					id="sigap-booking-slot_date"
+					label="Tanggal kunjungan"
 					required
-					error={fieldErrors.appointment_time ?? ''}
-					helper="Pilih tanggal dan waktu kunjungan."
+					error={fieldErrors.slot_date ?? ''}
+					helper="Pilih tanggal, lalu pilih jam yang tersedia."
 				>
-					<!--
-						A raw input rather than the Input primitive: its `type` union
-						is deliberately narrow and does not include datetime-local,
-						and widening a shared primitive to accommodate one page
-						would weaken the type for every other consumer. The id and
-						describedby are supplied explicitly so the label
-						association is identical to the other fields.
-					-->
 					<input
-						id="sigap-booking-appointment_time"
+						id="sigap-booking-slot_date"
 						class="sigap-booking__control"
-						type="datetime-local"
+						type="date"
+						min={minSlotDate}
 						required
-						aria-invalid={fieldErrors.appointment_time ? 'true' : 'false'}
-						aria-describedby={describedByFor(
-							'appointment_time',
-							fieldErrors.appointment_time
-						) || undefined}
-						bind:value={appointmentTime}
+						aria-invalid={fieldErrors.slot_date ? 'true' : 'false'}
+						aria-describedby={describedByFor('slot_date', fieldErrors.slot_date) ||
+							undefined}
+						bind:value={slotDate}
+						on:change={onSlotDateChanged}
 					/>
 				</Field>
+
+				<!--
+					The slot list. A radio group, not buttons: the choice is a
+					single value in a form, it must be keyboard-operable and
+					announced as a group, and a full slot is a disabled radio
+					rather than a missing one — a citizen who sees "Penuh"
+					knows the slot exists and is taken, instead of wondering
+					whether the list failed to load.
+				-->
+				{#if validServiceUnitId && slotDate}
+					{#if slotsState === 'loading'}
+						<div class="sigap-booking__loading" role="status" aria-busy="true" aria-live="polite">
+							<p class="sigap-booking__loading-text">Memuat jadwal...</p>
+						</div>
+					{:else if slotsState === 'error' && slotsError}
+						<div class="sigap-booking__slots-error">
+							<ErrorState
+								error={slotsError}
+								{hasSession}
+								onRetry={() => loadSchedules(facilityId, validServiceUnitId, slotDate)}
+								retryLabel="Muat ulang"
+							/>
+						</div>
+					{:else if slotsState === 'ready' && slots.length === 0}
+						<!--
+							A closed day (P-03, Q2): no schedule rows exist for
+							this unit on this date, so the service is closed —
+							stated plainly, with the way out (another date)
+							rather than a form that can only fail.
+						-->
+						<div class="sigap-booking__closed" role="status">
+							<p class="sigap-booking__closed-title">Tidak ada jadwal pada tanggal ini</p>
+							<p class="sigap-booking__closed-text">
+								Layanan tutup pada tanggal tersebut. Pilih tanggal lain untuk melihat
+								jam yang tersedia.
+							</p>
+						</div>
+						<!--
+							The slot fieldset does not exist on a closed day, so
+							a submit here has nowhere else to report the missing
+							slot — the message renders under the closed-day note
+							instead.
+						-->
+						{#if fieldErrors.slot}
+							<p class="sigap-booking__slot-error" id="sigap-booking-slot-error" role="alert">
+								{fieldErrors.slot}
+							</p>
+						{/if}
+					{:else if slotsState === 'ready'}
+						<fieldset
+							id="sigap-booking-slot"
+							class="sigap-booking__slots"
+							tabindex="-1"
+						>
+							<legend class="sigap-booking__slots-title">Jam kunjungan</legend>
+							{#each slots as slot (slot.schedule_id + slot.start_time)}
+								<label
+									class="sigap-booking__slot"
+									class:sigap-booking__slot--selected={selectedScheduleId ===
+										slot.schedule_id && selectedSlotStart === slot.start_time}
+									class:sigap-booking__slot--full={!slot.available}
+								>
+									<input
+										type="radio"
+										name="sigap-booking-slot"
+										value={slot.schedule_id}
+										checked={selectedScheduleId === slot.schedule_id &&
+											selectedSlotStart === slot.start_time}
+										disabled={!slot.available}
+										on:change={() => selectSlot(slot)}
+									/>
+									<span class="sigap-booking__slot-time"
+										>{formatClock(slot.start_time)}–{formatClock(slot.end_time)}</span
+									>
+									<span class="sigap-booking__slot-left">
+										{slot.available ? `tersisa ${slot.remaining}` : 'Penuh'}
+									</span>
+								</label>
+							{/each}
+							{#if fieldErrors.slot}
+								<p class="sigap-booking__slot-error" id="sigap-booking-slot-error" role="alert">
+									{fieldErrors.slot}
+								</p>
+							{/if}
+						</fieldset>
+					{/if}
+				{/if}
 
 				<Field
 					id="sigap-booking-patient_display_name"
@@ -1304,5 +1606,110 @@
 		font-size: var(--sigap-type-caption);
 		color: var(--sigap-muted);
 		min-height: 16px;
+	}
+
+	/*
+		Slots are radio chips in a grid: one value, keyboard-operable, and a
+		full slot stays visible as a disabled chip rather than vanishing. The
+		selected chip carries the tone border + tint, the same way the
+		confirmation icon does — never colour alone, the "tersisa N" text
+		beside the time states the same fact in words.
+	*/
+	.sigap-booking__slots {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+		gap: var(--sigap-space-2);
+		margin: var(--sigap-space-4) 0 0;
+		padding: 0;
+		border: 0;
+	}
+
+	.sigap-booking__slots-title {
+		padding: 0;
+		margin-bottom: var(--sigap-space-2);
+		font-size: var(--sigap-type-label);
+		font-weight: 600;
+		color: var(--sigap-foreground);
+	}
+
+	.sigap-booking__slot {
+		display: flex;
+		align-items: center;
+		gap: var(--sigap-space-2);
+		padding: var(--sigap-space-2) var(--sigap-space-3);
+		/* Citizen touch floor, matching the primitives. */
+		min-height: var(--sigap-control-citizen);
+		font-size: var(--sigap-type-label);
+		color: var(--sigap-foreground);
+		background-color: var(--sigap-surface);
+		border: 1px solid var(--sigap-border);
+		border-radius: var(--sigap-radius-control);
+		cursor: pointer;
+	}
+
+	.sigap-booking__slot:focus-within {
+		outline: 2px solid var(--sigap-primary);
+		outline-offset: 1px;
+	}
+
+	.sigap-booking__slot--selected {
+		color: var(--sigap-primary-strong);
+		background-color: var(--sigap-primary-tint);
+		border-color: var(--sigap-primary);
+	}
+
+	.sigap-booking__slot--full {
+		color: var(--sigap-muted);
+		background-color: var(--sigap-surface-sunken);
+		cursor: not-allowed;
+	}
+
+	.sigap-booking__slot-time {
+		font-weight: 600;
+		white-space: nowrap;
+	}
+
+	.sigap-booking__slot-left {
+		margin-left: auto;
+		font-size: var(--sigap-type-caption);
+		white-space: nowrap;
+	}
+
+	.sigap-booking__slot-error {
+		grid-column: 1 / -1;
+		margin: 0;
+		font-size: var(--sigap-type-label);
+		color: var(--sigap-danger);
+	}
+
+	.sigap-booking__slots-error {
+		margin-top: var(--sigap-space-4);
+	}
+
+	/*
+		A closed day is an operational state, not a citizen error — the same
+		distinction the empty catalog draws. Sunken ground and a plain
+		statement, with the way out (another date) in the text.
+	*/
+	.sigap-booking__closed {
+		margin-top: var(--sigap-space-4);
+		padding: var(--sigap-space-3) var(--sigap-space-4);
+		background-color: var(--sigap-surface-sunken);
+		border: 1px solid var(--sigap-border-subtle);
+		border-radius: var(--sigap-radius-panel);
+	}
+
+	.sigap-booking__closed-title {
+		margin: 0 0 var(--sigap-space-1);
+		font-size: var(--sigap-type-label);
+		font-weight: 600;
+		color: var(--sigap-foreground);
+	}
+
+	.sigap-booking__closed-text {
+		margin: 0;
+		font-size: var(--sigap-type-caption);
+		line-height: 1.5;
+		color: var(--sigap-muted);
 	}
 </style>

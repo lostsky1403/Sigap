@@ -113,6 +113,42 @@ export interface PublicServiceUnit {
 	is_active: boolean;
 }
 
+/**
+ * One bookable slot on a WIB service day (P-03).
+ *
+ * The wire shape is the Go `publicSlot`: wall-clock "HH:MM" in WIB, the
+ * summed capacity of the schedule rows merged into this window, how many
+ * are already booked, and the one `schedule_id` the client submits — the
+ * first row (ordered by start_time, id) that still has room. `schedule_id`
+ * is "" when no row has room, which is exactly when `available` is false.
+ * A slot carries no practitioner name: the practitioner catalog (P-12) does
+ * not exist yet, and when it lands the name is an additive label on this
+ * same slot identity (unit + start + length).
+ */
+export interface PublicScheduleSlot {
+	start_time: string;
+	end_time: string;
+	capacity: number;
+	booked: number;
+	remaining: number;
+	available: boolean;
+	schedule_id: string;
+}
+
+/**
+ * Slot availability for one facility + service unit on one WIB service day.
+ *
+ * `slots` is an empty array when the service is closed that day (Q2,
+ * fail-closed) — an empty array is the answer, not an error, and the page
+ * shows the closed-day message from it.
+ */
+export interface PublicAvailability {
+	facility_id: string;
+	service_unit_id: string;
+	date: string;
+	slots: PublicScheduleSlot[];
+}
+
 /* ------------------------------------------------------------------ *
  * Patient portal (unauthenticated, code-keyed)
  * ------------------------------------------------------------------ */
