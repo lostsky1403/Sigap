@@ -132,26 +132,34 @@ export function generateQueueTicket(
 }
 
 /**
- * Checks a citizen in using their check-in code.
+ * Checks a citizen in using only their check-in code.
  *
- * The 401 here is explicitly NOT an auth failure. The backend answers
- * 401 "Kode check-in tidak cocok." when the submitted code does not match the
- * appointment, which is a wrong-code condition and must be presented as such.
- * The `wrongCheckInCode` helper below makes that distinction available without
- * the caller having to remember the rule.
+ * POSTs to the code-only check-in route (P-02). No appointment id
+ * travels anywhere: the backend resolves the appointment from the code
+ * (exact match, then the O/0 I/1 fold, ambiguous fails closed), exactly
+ * like the status lookup and cancel endpoints.
+ *
+ * The 401 here is explicitly NOT an auth failure. The legacy path-keyed
+ * endpoint answers 401 "Kode check-in tidak cocok." when the submitted code
+ * does not match the appointment, which is a wrong-code condition and must
+ * be presented as such. The code-only endpoint answers an unknown code
+ * with 404 "Kode tidak ditemukan." instead — there is no appointment to
+ * mismatch against — and that 404 is the live wrong-code signal. The
+ * `wrongCheckInCode` helper below makes the 401 distinction available
+ * without the caller having to remember the rule.
  *
  * The 409 that follows a successful code match with a wrong status is a
  * different condition again, and stays a `conflict`.
  */
 export function checkInAppointment(
-	appointmentId: string,
 	checkinCode: string,
 	signal?: AbortSignal
 ): Promise<ApiResult<CheckInResult>> {
-	return apiFetch<CheckInResult>(
-		`/api/v1/appointments/${encodeURIComponent(appointmentId)}/check-in`,
-		{ method: 'POST', body: { checkin_code: checkinCode }, signal }
-	);
+	return apiFetch<CheckInResult>('/api/v1/appointments/check-in', {
+		method: 'POST',
+		body: { checkin_code: checkinCode },
+		signal
+	});
 }
 
 /**

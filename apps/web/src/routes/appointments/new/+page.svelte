@@ -552,7 +552,7 @@
 		copied = false;
 	}
 
-	$: deepLink = result ? checkInDeepLink(result.id, result.checkin_code) : '/appointments/check-in';
+	$: deepLink = result ? checkInDeepLink(result.checkin_code) : '/appointments/check-in';
 
 	/**
 	 * The one line to show for a failed submit.
@@ -768,39 +768,13 @@
 			</div>
 
 			<!--
-				The appointment id is a real response field and the check-in deep
-				link depends on it, so it is surfaced rather than hidden. It is a
-				UUID identifying a booking, not patient data.
-
-				The check-in form asks for this value under the name "ID janji
-				temu", so both names appear here. A citizen who opens check-in
-				without the deep link — from a bookmark, or on another device —
-				has to be able to find it on the screen that created the booking,
-				and a heading of "appointment_id" alone would not tell them this
-				is the thing being asked for.
-
-				build-verification.test.js asserts this file references
-				`result.id` and `checkin_code` by name, which is why the response
-				fields are used directly here instead of renamed locals.
+				The appointment id used to be surfaced here behind a
+				collapsible technical-details disclosure, because the check-in
+				form demanded it. Check-in is code-only now (P-02): the
+				6-character code in the block above is the only thing a citizen
+				needs, on this device or any other, so the UUID is no longer
+				shown — or asked for — anywhere on this page.
 			-->
-			<details class="sigap-booking__details">
-				<summary>Detail teknis</summary>
-				<p class="sigap-booking__detail-note">
-					Baris <code>appointment_id</code> di bawah ini adalah ID janji temu yang diminta
-					formulir check-in. Salin seluruh nilainya jika Anda membuka check-in tanpa tautan
-					langsung.
-				</p>
-				<dl class="sigap-booking__detail-list">
-					<div>
-						<dt>appointment_id — ID janji temu</dt>
-						<dd class="sigap-identifier" data-testid="booking-appointment-id">{result.id}</dd>
-					</div>
-					<div>
-						<dt>status</dt>
-						<dd>{result.status}</dd>
-					</div>
-				</dl>
-			</details>
 
 			<!--
 				Its own live region: the copy confirmation appears out of band and
@@ -1323,44 +1297,6 @@
 	.sigap-booking__cta:focus-visible {
 		outline: 2px solid var(--sigap-primary);
 		outline-offset: 2px;
-	}
-
-	.sigap-booking__details {
-		margin-top: var(--sigap-space-4);
-		font-size: var(--sigap-type-caption);
-		color: var(--sigap-muted);
-	}
-
-	.sigap-booking__details summary {
-		min-height: var(--sigap-control-citizen);
-		display: flex;
-		align-items: center;
-		cursor: pointer;
-	}
-
-	.sigap-booking__detail-note {
-		margin: var(--sigap-space-2) 0 0;
-		font-size: var(--sigap-type-caption);
-		color: var(--sigap-muted);
-	}
-
-	.sigap-booking__detail-list {
-		margin: var(--sigap-space-2) 0 0;
-		padding: var(--sigap-space-3);
-		background-color: var(--sigap-surface-sunken);
-		border: 1px solid var(--sigap-border-subtle);
-	}
-
-	.sigap-booking__detail-list dt {
-		font-size: var(--sigap-type-micro);
-		color: var(--sigap-muted);
-	}
-
-	.sigap-booking__detail-list dd {
-		margin: 0 0 var(--sigap-space-2);
-		font-size: var(--sigap-type-micro);
-		color: var(--sigap-foreground);
-		overflow-wrap: anywhere;
 	}
 
 	.sigap-booking__copy-hint {

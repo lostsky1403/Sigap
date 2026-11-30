@@ -112,7 +112,12 @@ All endpoints are protected by `RequirePermission` middleware and return `403` f
 ## F. Check-In API (gRPC-Linked)
 
 ### Endpoint
-`POST /api/v1/appointments/{id}/check-in` — No authentication required.
+`POST /api/v1/appointments/check-in` — No authentication required. Code-only:
+the appointment is resolved from the check-in code (exact match, then the
+O/0 I/1 fold; ambiguous fails closed as not found), exactly like the status
+lookup and cancel endpoints. The legacy path-keyed form
+`POST /api/v1/appointments/{id}/check-in` (UUID in the path + code in the
+body) is kept for back-compat.
 
 ### Request Body
 ```json
@@ -136,7 +141,7 @@ All endpoints are protected by `RequirePermission` middleware and return `403` f
 ```
 
 ### Business Logic
-1. **Validate appointment ID**: Parse UUID from path parameter.
+1. **Resolve appointment by code**: Exact match on `checkin_code` first, then the confusable fold (O/0, I/1); an ambiguous code fails closed as not found.
 2. **Validate check-in code**: Must match the code stored in the appointment row.
 3. **Status transition**: `scheduled→checked_in` enforced. Returns `409 Conflict` if already checked in or not in `scheduled`.
 4. **gRPC call**: Calls `queueSvc.GenerateQueueNumber` (Rust gRPC service) with `facility_id` from appointment.
@@ -218,12 +223,12 @@ This ensures raw phone numbers, patient names, and other PII never appear in aud
 - Direct fetch to `POST /api/v1/appointments` (public endpoint)
 
 ### `/appointments/check-in`
-- Form with: appointment ID and 6-character check-in code
+- Form with: 6-character check-in code only (no appointment id)
 - Success state shows queue ticket `formatted_number` in large monospace (e.g., `POLI-042`)
 - Error state for invalid code, already checked in, or server errors
 - Reset button for another check-in
 - Dark mode support
-- Direct fetch to `POST /api/v1/appointments/{id}/check-in` (public endpoint)
+- Direct fetch to `POST /api/v1/appointments/check-in` (public endpoint)
 
 ---
 

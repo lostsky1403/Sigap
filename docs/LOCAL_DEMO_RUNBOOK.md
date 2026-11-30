@@ -140,17 +140,15 @@ screens 4–6 reuse them.
 - **Say:** "A patient picks a facility and clinic like choosing a product — no
   codes, no paperwork. The system validates capacity and returns a check-in
   code instantly."
-- **Expected:** green success card showing the 6-character check-in code plus
-  appointment reference.
-- **Copy:** the **check-in code** and the **appointment_id**.
+- **Expected:** green success card showing the 6-character check-in code.
+- **Copy:** the **check-in code** only — no other ID needs copying.
 - **Don't show:** raw JSON responses, dev headers, UUIDs typed by hand.
 
 ### Screen 3 — Patient check-in
 
 - **URL:** use the success card's "→ Check-In sekarang" deep link (or
   <http://localhost:5173/appointments/check-in> and paste the code).
-- **Do:** confirm both fields are prefilled (appointment ID + code); click
-  **Check-In**.
+- **Do:** confirm the code field is prefilled; click **Check-In**.
 - **Say:** "At the door the patient checks in with one code and gets a fair
   queue number with an honest wait estimate."
 - **Expected:** success panel: queue number `RSK-000x`, estimated wait (~25

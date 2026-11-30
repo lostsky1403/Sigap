@@ -488,3 +488,340 @@ func (f *failingCheckinQueueService) Generate(ctx context.Context, input service
 func (f *failingCheckinQueueService) Probe(ctx context.Context) error {
 	return context.DeadlineExceeded
 }
+
+// --- CheckInByCode tests (code-only check-in, P-02) ---
+
+func TestCheckInByCode_EmptyCode_Returns400(t *testing.T) {
+	h := NewBookingHandler(nil, nil)
+	body, _ := json.Marshal(map[string]string{"checkin_code": "   "})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/appointments/check-in", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+
+	h.CheckInByCode(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 for empty code, got %d", rec.Code)
+	}
+}
+
+func TestCheckInByCode_InvalidCode_Returns400(t *testing.T) {
+	h := NewBookingHandler(nil, nil)
+
+	for _, bad := range []string{"AB!12C", "AB 12C; DROP", string(make([]byte, 65))} {
+		body, _ := json.Marshal(map[string]string{"checkin_code": bad})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/appointments/check-in", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+
+		h.CheckInByCode(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("code %q: expected 400, got %d", bad, rec.Code)
+		}
+	}
+}
+
+func TestCheckInByCode_RateLimiter_BlocksAfterThreshold(t *testing.T) {
+	// The shared per-IP limiter (30/min in prod; 2/min here) bounds blind
+	// code guessing before any DB work, so the first attempts reach the
+	// nil pool (500) and the next is rejected (429).
+	rl := limiter.NewRateLimiter(2, 1*time.Minute)
+	h := NewBookingHandler(nil, nil).WithCancelLimiter(rl)
+
+	body, _ := json.Marshal(map[string]string{"checkin_code": "ABC123"})
+
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/appointments/check-in", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = "192.168.1.100:12345"
+		rec := httptest.NewRecorder()
+
+		h.CheckInByCode(rec, req)
+		if rec.Code != http.StatusInternalServerError {
+			t.Errorf("attempt %d: expected 500 (nil pool), got %d", i+1, rec.Code)
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/appointments/check-in", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = "192.168.1.100:12345"
+	rec := httptest.NewRecorder()
+
+	h.CheckInByCode(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Errorf("expected 429 after threshold, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCheckInByCode_RouterDispatch(t *testing.T) {
+	// The router must send the code-only path to CheckInByCode (nil pool →
+	// 500 proves the handler ran) while the legacy path-keyed route keeps
+	// dispatching to CheckIn.
+	h := NewBookingHandler(nil, nil)
+	body, _ := json.Marshal(map[string]string{"checkin_code": "ABC123"})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/appointments/check-in", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.PublicAppointmentsRouter(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("code-only route: expected 500 (nil pool), got %d", rec.Code)
+	}
+
+	body2, _ := json.Marshal(map[string]string{"checkin_code": "ABC123"})
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/appointments/550e8400-e29b-41d4-a716-446655440000/check-in", bytes.NewReader(body2))
+	req2.Header.Set("Content-Type", "application/json")
+	rec2 := httptest.NewRecorder()
+	h.PublicAppointmentsRouter(rec2, req2)
+	if rec2.Code != http.StatusInternalServerError {
+		t.Errorf("legacy route: expected 500 (nil pool), got %d", rec2.Code)
+	}
+}
+
+// seedCheckinWithCode creates one scheduled appointment with the given
+// check-in code (the caller chooses the code, e.g. one containing a
+// confusable letter for the fold test). Uses unique IDs like
+// seedCheckinDataV2.
+func seedCheckinWithCode(t *testing.T, pool *pgxpool.Pool, code string) (apptID string, cleanup func()) {
+	t.Helper()
+	ctx := context.Background()
+
+	uniqueID := time.Now().UnixNano()
+	facIDStr := "40000000-0000-0000-0000-" + padID(uniqueID)
+	svcUnitID := "50000000-0000-0000-0000-" + padID(uniqueID)
+	apptIDStr := "60000000-0000-0000-0000-" + padID(uniqueID)
+
+	pool.Exec(ctx,
+		`INSERT INTO facilities (id, name, type, address, kecamatan, kabupaten_kota, provinsi, phone, short_code)
+		 VALUES ($1, 'Test Fac ByCode', 'rumah_sakit', 'Addr', 'Kec', 'Kab', 'Prov', '000', 'TSB')
+		 ON CONFLICT (id) DO NOTHING`, facIDStr)
+	pool.Exec(ctx,
+		`INSERT INTO service_units (id, facility_id, name, code)
+		 VALUES ($1, $2, 'Test Unit ByCode', 'TSUB')
+		 ON CONFLICT (id) DO NOTHING`, svcUnitID, facIDStr)
+	pool.Exec(ctx,
+		`INSERT INTO appointments (id, facility_id, service_unit_id, patient_display_name, patient_phone, appointment_time, status, checkin_code)
+		 VALUES ($1, $2, $3, 'Test Patient ByCode', '085550008889', NOW() + INTERVAL '1 day', 'scheduled', $4)
+		 ON CONFLICT (id) DO NOTHING`, apptIDStr, facIDStr, svcUnitID, code)
+
+	cleanupFn := func() {
+		pool.Exec(ctx, `DELETE FROM appointments WHERE id = $1`, apptIDStr)
+		pool.Exec(ctx, `DELETE FROM queue_tickets WHERE facility_id = $1`, facIDStr)
+		pool.Exec(ctx, `DELETE FROM service_units WHERE id = $1`, svcUnitID)
+		pool.Exec(ctx, `DELETE FROM facilities WHERE id = $1`, facIDStr)
+	}
+
+	return apptIDStr, cleanupFn
+}
+
+func checkInByCodeHandler(pool *pgxpool.Pool) *BookingHandler {
+	return NewBookingHandler(pool, nil).
+		WithQueueService(&failingQueueService{}).
+		WithCheckinLimiter(limiter.NewRateLimiter(10, 1*time.Minute)).
+		WithCancelLimiter(limiter.NewRateLimiter(30, 1*time.Minute))
+}
+
+func postCheckInByCode(h *BookingHandler, code string) *httptest.ResponseRecorder {
+	body, _ := json.Marshal(map[string]string{"checkin_code": code})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/appointments/check-in", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = "10.0.0.1:1234"
+	rec := httptest.NewRecorder()
+	h.CheckInByCode(rec, req)
+	return rec
+}
+
+// TestCheckInByCode_Success verifies a code-only check-in succeeds end to
+// end: no appointment id is supplied anywhere.
+func TestCheckInByCode_Success(t *testing.T) {
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("DATABASE_URL not set; skipping integration test")
+	}
+	pool, err := pgxpool.New(context.Background(), dbURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer pool.Close()
+
+	apptID, code, _, cleanup := seedCheckinDataV2(t, pool)
+	defer cleanup()
+
+	os.Setenv("SIGAP_ENGINE_FALLBACK", "dev")
+	defer os.Unsetenv("SIGAP_ENGINE_FALLBACK")
+
+	rec := postCheckInByCode(checkInByCodeHandler(pool), code)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var resp map[string]any
+	json.Unmarshal(rec.Body.Bytes(), &resp)
+	data, _ := resp["data"].(map[string]any)
+	if data["status"] != "queued" {
+		t.Errorf("expected status 'queued', got %v", data["status"])
+	}
+	if data["appointment_id"] != apptID {
+		t.Errorf("expected appointment_id %q, got %v", apptID, data["appointment_id"])
+	}
+
+	var status string
+	pool.QueryRow(context.Background(), `SELECT status FROM appointments WHERE id = $1`, apptID).Scan(&status)
+	if status != "queued" {
+		t.Errorf("expected DB status 'queued', got %q", status)
+	}
+}
+
+// TestCheckInByCode_FoldedCode_Success verifies the O/0 (and I/1) fold:
+// a stored "O" is found when the citizen types "0".
+func TestCheckInByCode_FoldedCode_Success(t *testing.T) {
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("DATABASE_URL not set; skipping integration test")
+	}
+	pool, err := pgxpool.New(context.Background(), dbURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer pool.Close()
+
+	apptID, cleanup := seedCheckinWithCode(t, pool, "ABKODX")
+	defer cleanup()
+
+	os.Setenv("SIGAP_ENGINE_FALLBACK", "dev")
+	defer os.Unsetenv("SIGAP_ENGINE_FALLBACK")
+
+	rec := postCheckInByCode(checkInByCodeHandler(pool), "ABK0DX")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for folded code, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var status string
+	pool.QueryRow(context.Background(), `SELECT status FROM appointments WHERE id = $1`, apptID).Scan(&status)
+	if status != "queued" {
+		t.Errorf("expected DB status 'queued', got %q", status)
+	}
+}
+
+// TestCheckInByCode_WrongCode_Returns404 verifies an unknown code answers
+// 404 "Kode tidak ditemukan." (not 401: there is no appointment to mismatch
+// against) and leaves the appointment scheduled.
+func TestCheckInByCode_WrongCode_Returns404(t *testing.T) {
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("DATABASE_URL not set; skipping integration test")
+	}
+	pool, err := pgxpool.New(context.Background(), dbURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer pool.Close()
+
+	apptID, _, _, cleanup := seedCheckinDataV2(t, pool)
+	defer cleanup()
+
+	rec := postCheckInByCode(checkInByCodeHandler(pool), "ZZZZZZ")
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("expected 404 for unknown code, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !bytes.Contains(rec.Body.Bytes(), []byte("Kode tidak ditemukan.")) {
+		t.Errorf("expected 'Kode tidak ditemukan.' in body, got %s", rec.Body.String())
+	}
+
+	var status string
+	pool.QueryRow(context.Background(), `SELECT status FROM appointments WHERE id = $1`, apptID).Scan(&status)
+	if status != "scheduled" {
+		t.Errorf("appointment should still be 'scheduled', got %q", status)
+	}
+}
+
+// TestCheckInByCode_AmbiguousCode_Returns404 verifies that two scheduled
+// appointments sharing one code fail closed as "not found" — answering with
+// either row would disclose one patient's visit to the holder of another's
+// code — and neither appointment moves.
+func TestCheckInByCode_AmbiguousCode_Returns404(t *testing.T) {
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("DATABASE_URL not set; skipping integration test")
+	}
+	pool, err := pgxpool.New(context.Background(), dbURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer pool.Close()
+
+	ctx := context.Background()
+	apptID1, cleanup1 := seedCheckinWithCode(t, pool, "AMBIGX")
+	defer cleanup1()
+	// Second appointment, same code, different facility/ids.
+	uniqueID := time.Now().UnixNano() + 1
+	facIDStr := "40000000-0000-0000-0000-" + padID(uniqueID)
+	svcUnitID := "50000000-0000-0000-0000-" + padID(uniqueID)
+	apptID2 := "60000000-0000-0000-0000-" + padID(uniqueID)
+	pool.Exec(ctx,
+		`INSERT INTO facilities (id, name, type, address, kecamatan, kabupaten_kota, provinsi, phone, short_code)
+		 VALUES ($1, 'Test Fac Ambig', 'rumah_sakit', 'Addr', 'Kec', 'Kab', 'Prov', '000', 'TSA')
+		 ON CONFLICT (id) DO NOTHING`, facIDStr)
+	pool.Exec(ctx,
+		`INSERT INTO service_units (id, facility_id, name, code)
+		 VALUES ($1, $2, 'Test Unit Ambig', 'TSUA')
+		 ON CONFLICT (id) DO NOTHING`, svcUnitID, facIDStr)
+	pool.Exec(ctx,
+		`INSERT INTO appointments (id, facility_id, service_unit_id, patient_display_name, patient_phone, appointment_time, status, checkin_code)
+		 VALUES ($1, $2, $3, 'Test Patient Ambig', '085550008890', NOW() + INTERVAL '1 day', 'scheduled', 'AMBIGX')
+		 ON CONFLICT (id) DO NOTHING`, apptID2, facIDStr, svcUnitID)
+	defer func() {
+		pool.Exec(ctx, `DELETE FROM appointments WHERE id = $1`, apptID2)
+		pool.Exec(ctx, `DELETE FROM queue_tickets WHERE facility_id = $1`, facIDStr)
+		pool.Exec(ctx, `DELETE FROM service_units WHERE id = $1`, svcUnitID)
+		pool.Exec(ctx, `DELETE FROM facilities WHERE id = $1`, facIDStr)
+	}()
+
+	rec := postCheckInByCode(checkInByCodeHandler(pool), "AMBIGX")
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("expected 404 for ambiguous code, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	for _, id := range []string{apptID1, apptID2} {
+		var status string
+		pool.QueryRow(ctx, `SELECT status FROM appointments WHERE id = $1`, id).Scan(&status)
+		if status != "scheduled" {
+			t.Errorf("appointment %s should still be 'scheduled', got %q", id, status)
+		}
+	}
+}
+
+// TestCheckInByCode_AlreadyCheckedIn_Returns409 verifies the second
+// code-only attempt on the same appointment is a conflict naming the state.
+func TestCheckInByCode_AlreadyCheckedIn_Returns409(t *testing.T) {
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("DATABASE_URL not set; skipping integration test")
+	}
+	pool, err := pgxpool.New(context.Background(), dbURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer pool.Close()
+
+	_, code, _, cleanup := seedCheckinDataV2(t, pool)
+	defer cleanup()
+
+	os.Setenv("SIGAP_ENGINE_FALLBACK", "dev")
+	defer os.Unsetenv("SIGAP_ENGINE_FALLBACK")
+
+	h := checkInByCodeHandler(pool)
+
+	rec1 := postCheckInByCode(h, code)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("first attempt: expected 200, got %d: %s", rec1.Code, rec1.Body.String())
+	}
+
+	rec2 := postCheckInByCode(h, code)
+	if rec2.Code != http.StatusConflict {
+		t.Errorf("second attempt: expected 409, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+	if !bytes.Contains(rec2.Body.Bytes(), []byte("tidak dapat check-in dengan status:")) {
+		t.Errorf("expected state-naming 409 body, got %s", rec2.Body.String())
+	}
+}

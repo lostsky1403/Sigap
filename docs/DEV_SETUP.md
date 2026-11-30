@@ -195,7 +195,7 @@ curl -X POST http://localhost:8080/api/v1/appointments \
   -d '{"facility_id":"f1","service_unit_id":"u1","appointment_time":"2026-06-22T09:00:00Z","patient_phone":"081234567890","patient_display_name":"Budi Santoso"}'
 
 # Check-in with code (returns queue number)
-curl -X POST http://localhost:8080/api/v1/appointments/{id}/check-in \
+curl -X POST http://localhost:8080/api/v1/appointments/check-in \
   -H "Content-Type: application/json" \
   -d '{"checkin_code":"A3B9K2"}'
 ```

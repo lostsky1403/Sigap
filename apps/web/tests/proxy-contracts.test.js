@@ -117,11 +117,16 @@ const manifest = [
 	},
 	{ route: 'appointments/+server.ts', methods: { POST: ["'/api/v1/appointments'"] } },
 	{ route: 'appointments/cancel/+server.ts', methods: { POST: ["'/api/v1/appointments/cancel'"] } },
+	{ route: 'appointments/check-in/+server.ts', methods: { POST: ["'/api/v1/appointments/check-in'"] } },
 	{
 		route: 'appointments/[id]/check-in/+server.ts',
 		methods: { POST: ["`/api/v1/appointments/${encodeURIComponent(event.params.id ?? '')}/check-in`"] }
 	},
 	{ route: 'events/beds/+server.ts', methods: { GET: ['`${resolved.base}/api/v1/events/beds`'] } },
+	{
+		route: 'facilities/nearby/+server.ts',
+		methods: { GET: ['`${resolved.base}/api/v1/facilities/nearby${query}`'] }
+	},
 	{ route: 'patient/status/+server.ts', methods: { GET: ['`/api/v1/patient/status${query}`'] } },
 	{ route: 'patient/appointments/+server.ts', methods: { GET: ["'/api/v1/patient/appointments'"] } },
 	{ route: 'public/facilities/+server.ts', methods: { GET: ['`${resolved.base}/api/v1/public/facilities`'] } },
@@ -132,7 +137,7 @@ const manifest = [
 assert.deepEqual(
 	discoveredRoutes,
 	manifest.map(({ route }) => route).sort(),
-	'Proxy manifest must cover exactly the 28 API proxy files'
+	'Proxy manifest must cover exactly the 30 API proxy files'
 );
 
 const methodBlock = (source, method) => {
@@ -269,7 +274,7 @@ assertUiCallViaClient(
 	['apps', 'web', 'src', 'routes', 'appointments', 'check-in', '+page.svelte'],
 	['apps', 'web', 'src', 'lib', 'api', 'endpoints', 'public.ts'],
 	'checkInAppointment',
-	'/api/v1/appointments/${encodeURIComponent(appointmentId)}/check-in',
+	'/api/v1/appointments/check-in',
 	'POST'
 );
 
@@ -303,6 +308,7 @@ const routeRegistry = read('apps', 'api', 'internal', 'router', 'router.go');
 for (const [name, source, fragments] of [
 	['facility deactivate', facilitiesRouter, ['case http.MethodPatch:', 'strings.HasSuffix(r.URL.Path, "/deactivate")']],
 	['check-in', bookingHandler, ['case http.MethodPost:', 'parts[4] == "check-in"']],
+	['check-in by code', bookingHandler, ['case http.MethodPost:', 'parts[3] == "check-in"']],
 	['notification retry/cancel', notificationHandler, ['case http.MethodPost:', 'strings.HasSuffix(rest, "/retry")', 'strings.HasSuffix(rest, "/cancel")']],
 	['queue status', queuesRouter, ['case http.MethodPatch:', 'h.UpdateQueueStatus(w, r)']],
 	['appointment status', appointmentsRouter, ['case http.MethodPatch:', 'h.UpdateAppointmentStatus(w, r)']]

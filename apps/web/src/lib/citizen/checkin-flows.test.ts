@@ -5,18 +5,33 @@ import CheckIn from '../../routes/appointments/check-in/+page.svelte';
 /**
  * /appointments/check-in.
  *
- * The centre of gravity here is the 401 rule. On this public route a 401 does
- * not mean "you are signed out" — the backend answers 401 "Kode check-in tidak
- * cocok." when the submitted code does not match. So a page that treats
- * `unauthorized` generically shows a sign-in prompt to a citizen who typed
- * their code wrong, and there is no account that would help them. Several
- * tests below assert the ABSENCE of auth-flavoured language for exactly that
- * reason: a test that only checks the positive case passes even when the
- * generic handler is still in the file, one branch away from being triggered.
+ * Code-only (P-02): the single field is the 6-character check-in code. The
+ * backend resolves the appointment from the code — exact match, then the
+ * O/0 I/1 fold — so a citizen who closed the confirmation tab or switched
+ * phones needs nothing else.
  *
- * The legacy deep-link aliases are tested too. Links generated before this
- * phase are already in people's messages, and a citizen holding one of those
- * plus a valid code must still be able to check in.
+ * The centre of gravity here is the 401 rule. On this public route a 401 does
+ * not mean "you are signed out" — the legacy path-keyed endpoint answers 401
+ * "Kode check-in tidak cocok." when the submitted code does not match. So a
+ * page that treats `unauthorized` generically shows a sign-in prompt to a
+ * citizen who typed their code wrong, and there is no account that would
+ * help them. Several tests below assert the ABSENCE of auth-flavoured
+ * language for exactly that reason: a test that only checks the positive case
+ * passes even when the generic handler is still in the file, one branch away
+ * from being triggered.
+ *
+ * The live wrong-code signal for the code-only endpoint is a 404 "Kode tidak
+ * ditemukan." instead — there is no appointment to mismatch against — and
+ * that is tested too. The 401 tests stay as regression cover for the
+ * classifier branch, which the page keeps for any 401 the backend may still
+ * emit.
+ *
+ * The legacy deep-link alias `code` is tested too. Links generated before
+ * this phase are already in people's messages, and a citizen holding one of
+ * those plus a valid code must still be able to check in. The old
+ * `appointment_id` / `id` parameters are ignored now: an old link that
+ * carries both still works, because the code it carries is all this page
+ * needs.
  */
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -66,7 +81,42 @@ afterEach(() => {
 });
 
 describe('/appointments/check-in: deep links', () => {
-	it('prefills from the canonical appointment_id and checkin_code', async () => {
+	it('prefills from the canonical checkin_code', async () => {
+		window.history.replaceState({}, '', `/appointments/check-in?checkin_code=${CODE}`);
+		mockCheckin(() => jsonResponse({ success: true, data: TICKET }));
+		render(CheckIn);
+
+		await waitFor(() => expect(field('Kode check-in').value).toBe(CODE));
+	});
+
+	it('still accepts the legacy code alias', async () => {
+		// Links made before this phase are already in people's messages. A
+		// citizen holding one plus a valid code must still get in.
+		window.history.replaceState({}, '', `/appointments/check-in?code=${CODE}`);
+		mockCheckin(() => jsonResponse({ success: true, data: TICKET }));
+		render(CheckIn);
+
+		await waitFor(() => expect(field('Kode check-in').value).toBe(CODE));
+	});
+
+	it('prefers the canonical name when a link carries both spellings', async () => {
+		window.history.replaceState(
+			{},
+			'',
+			`/appointments/check-in?checkin_code=NEW&code=OLD`
+		);
+		mockCheckin(() => jsonResponse({ success: true, data: TICKET }));
+		render(CheckIn);
+
+		// Canonical wins, so a link can be upgraded by renaming the parameter
+		// without the old value silently taking over.
+		await waitFor(() => expect(field('Kode check-in').value).toBe('NEW'));
+	});
+
+	it('ignores the old appointment_id parameter and still prefills the code', async () => {
+		// Links made before P-02 carry both parameters. The id is no longer
+		// needed — or asked for — but the link must still work, because the
+		// code it carries is all this page needs.
 		window.history.replaceState(
 			{},
 			'',
@@ -75,71 +125,39 @@ describe('/appointments/check-in: deep links', () => {
 		mockCheckin(() => jsonResponse({ success: true, data: TICKET }));
 		render(CheckIn);
 
-		await waitFor(() => expect(field('ID janji temu').value).toBe(APPT_ID));
-		expect(field('Kode check-in').value).toBe(CODE);
-	});
-
-	it('still accepts the legacy id and code aliases', async () => {
-		// Links made before this phase are already in people's messages. A
-		// citizen holding one plus a valid code must still get in.
-		window.history.replaceState(
-			{},
-			'',
-			`/appointments/check-in?id=${APPT_ID}&code=${CODE}`
-		);
-		mockCheckin(() => jsonResponse({ success: true, data: TICKET }));
-		render(CheckIn);
-
-		await waitFor(() => expect(field('ID janji temu').value).toBe(APPT_ID));
-		expect(field('Kode check-in').value).toBe(CODE);
-	});
-
-	it('prefers the canonical name when a link carries both spellings', async () => {
-		window.history.replaceState(
-			{},
-			'',
-			`/appointments/check-in?appointment_id=canonical&checkin_code=NEW&id=legacy&code=OLD`
-		);
-		mockCheckin(() => jsonResponse({ success: true, data: TICKET }));
-		render(CheckIn);
-
-		// Canonical wins, so a link can be upgraded by renaming the parameter
-		// without the old value silently taking over.
-		await waitFor(() => expect(field('ID janji temu').value).toBe('canonical'));
-		expect(field('Kode check-in').value).toBe('NEW');
+		await waitFor(() => expect(field('Kode check-in').value).toBe(CODE));
+		expect(screen.queryByLabelText(/ID janji temu/i)).toBeNull();
 	});
 
 	it('starts empty when the link carries nothing', async () => {
 		mockCheckin(() => jsonResponse({ success: true, data: TICKET }));
 		render(CheckIn);
 
-		await waitFor(() => expect(field('ID janji temu')).toBeTruthy());
-		expect(field('ID janji temu').value).toBe('');
+		await waitFor(() => expect(field('Kode check-in')).toBeTruthy());
 		expect(field('Kode check-in').value).toBe('');
 	});
 });
 
 describe('/appointments/check-in: submission', () => {
-	it('posts to the appointment check-in route with only the code', async () => {
+	it('posts to the code-only check-in route with only the code', async () => {
 		const calls = mockCheckin(() => jsonResponse({ success: true, data: TICKET }));
 		render(CheckIn);
-		await waitFor(() => expect(field('ID janji temu')).toBeTruthy());
+		await waitFor(() => expect(field('Kode check-in')).toBeTruthy());
 
-		await fireEvent.input(field('ID janji temu'), { target: { value: APPT_ID } });
 		await fireEvent.input(field('Kode check-in'), { target: { value: CODE } });
 		await fireEvent.click(screen.getByRole('button', { name: /^Check-In$/ }));
 
 		await waitFor(() => expect(calls).toHaveLength(1));
-		expect(calls[0].url).toBe(`/api/v1/appointments/${APPT_ID}/check-in`);
+		expect(calls[0].url).toBe('/api/v1/appointments/check-in');
 		expect(calls[0].method).toBe('POST');
-		// The id travels in the path, so the body is the code alone.
+		// The body is the code alone — no appointment id travels anywhere.
 		expect(calls[0].body).toEqual({ checkin_code: CODE });
 	});
 
 	it('blocks an empty submit without sending anything', async () => {
 		const calls = mockCheckin(() => jsonResponse({ success: true, data: TICKET }));
 		render(CheckIn);
-		await waitFor(() => expect(field('ID janji temu')).toBeTruthy());
+		await waitFor(() => expect(field('Kode check-in')).toBeTruthy());
 
 		await fireEvent.click(screen.getByRole('button', { name: /^Check-In$/ }));
 		await waitFor(() => expect(document.body.textContent).toContain('wajib diisi'));
@@ -149,9 +167,8 @@ describe('/appointments/check-in: submission', () => {
 	it('shows the queue number, the ticket ids, and an estimate', async () => {
 		mockCheckin(() => jsonResponse({ success: true, data: TICKET }));
 		render(CheckIn);
-		await waitFor(() => expect(field('ID janji temu')).toBeTruthy());
+		await waitFor(() => expect(field('Kode check-in')).toBeTruthy());
 
-		await fireEvent.input(field('ID janji temu'), { target: { value: APPT_ID } });
 		await fireEvent.input(field('Kode check-in'), { target: { value: CODE } });
 		await fireEvent.click(screen.getByRole('button', { name: /^Check-In$/ }));
 
@@ -167,9 +184,8 @@ describe('/appointments/check-in: submission', () => {
 	it('words the wait as an estimate and never as a live figure', async () => {
 		mockCheckin(() => jsonResponse({ success: true, data: TICKET }));
 		render(CheckIn);
-		await waitFor(() => expect(field('ID janji temu')).toBeTruthy());
+		await waitFor(() => expect(field('Kode check-in')).toBeTruthy());
 
-		await fireEvent.input(field('ID janji temu'), { target: { value: APPT_ID } });
 		await fireEvent.input(field('Kode check-in'), { target: { value: CODE } });
 		await fireEvent.click(screen.getByRole('button', { name: /^Check-In$/ }));
 
@@ -186,13 +202,12 @@ describe('/appointments/check-in: submission', () => {
 	it('offers the status lookup and a walk-in cross-link', async () => {
 		mockCheckin(() => jsonResponse({ success: true, data: TICKET }));
 		render(CheckIn);
-		await waitFor(() => expect(field('ID janji temu')).toBeTruthy());
+		await waitFor(() => expect(field('Kode check-in')).toBeTruthy());
 
 		// Walk-in is a different flow, offered but not conflated.
 		const walkin = screen.getByRole('link', { name: /Ambil nomor antrean tanpa janji/ });
 		expect(walkin.getAttribute('href')).toBe('/queues/new');
 
-		await fireEvent.input(field('ID janji temu'), { target: { value: APPT_ID } });
 		await fireEvent.input(field('Kode check-in'), { target: { value: CODE } });
 		await fireEvent.click(screen.getByRole('button', { name: /^Check-In$/ }));
 
@@ -217,8 +232,7 @@ describe('/appointments/check-in: 401 means a wrong code', () => {
 	async function submitWithWrongCode() {
 		const calls = mockCheckin(wrongCode);
 		render(CheckIn);
-		await waitFor(() => expect(field('ID janji temu')).toBeTruthy());
-		await fireEvent.input(field('ID janji temu'), { target: { value: APPT_ID } });
+		await waitFor(() => expect(field('Kode check-in')).toBeTruthy());
 		await fireEvent.input(field('Kode check-in'), { target: { value: 'WRONG1' } });
 		await fireEvent.click(screen.getByRole('button', { name: /^Check-In$/ }));
 		await waitFor(() => expect(document.querySelector('[data-testid="checkin-error"]')).toBeTruthy());
@@ -301,17 +315,16 @@ describe('/appointments/check-in: 401 means a wrong code', () => {
 				: jsonResponse({ success: true, data: TICKET });
 		});
 		render(CheckIn);
-		await waitFor(() => expect(field('ID janji temu')).toBeTruthy());
+		await waitFor(() => expect(field('Kode check-in')).toBeTruthy());
 
-		await fireEvent.input(field('ID janji temu'), { target: { value: APPT_ID } });
 		await fireEvent.input(field('Kode check-in'), { target: { value: 'WRONG1' } });
 		await fireEvent.click(screen.getByRole('button', { name: /^Check-In$/ }));
 		await waitFor(() => expect(document.querySelector('[data-testid="checkin-error"]')).toBeTruthy());
 
 		// A wrong code is a typo, and the fix is to type again. The form must
-		// still be there with the appointment id intact — a wrong code is not a
+		// still be there with the code intact — a wrong code is not a
 		// reason to make someone find their booking again.
-		expect(field('ID janji temu').value).toBe(APPT_ID);
+		expect(field('Kode check-in').value).toBe('WRONG1');
 
 		await fireEvent.input(field('Kode check-in'), { target: { value: CODE } });
 		await fireEvent.click(screen.getByRole('button', { name: /^Check-In$/ }));
@@ -331,8 +344,7 @@ describe('/appointments/check-in: other server states', () => {
 	) {
 		mockCheckin(() => jsonResponse(body, status));
 		render(CheckIn);
-		await waitFor(() => expect(field('ID janji temu')).toBeTruthy());
-		await fireEvent.input(field('ID janji temu'), { target: { value: APPT_ID } });
+		await waitFor(() => expect(field('Kode check-in')).toBeTruthy());
 		await fireEvent.input(field('Kode check-in'), { target: { value: CODE } });
 		await fireEvent.click(screen.getByRole('button', { name: /^Check-In$/ }));
 		await waitFor(() => expect(document.querySelector('[data-testid="checkin-error"]')).toBeTruthy());
@@ -340,10 +352,13 @@ describe('/appointments/check-in: other server states', () => {
 	}
 
 	it('renders a 404 with the backend message verbatim', async () => {
+		// The code-only endpoint answers an unknown code with 404 "Kode tidak
+		// ditemukan." — there is no appointment to mismatch against, so this
+		// is the live wrong-code signal.
 		await submitExpectingError(
-			{ success: false, error: 'Janji temu tidak ditemukan.' },
+			{ success: false, error: 'Kode tidak ditemukan.' },
 			404,
-			'Janji temu tidak ditemukan.'
+			'Kode tidak ditemukan.'
 		);
 	});
 
@@ -368,7 +383,7 @@ describe('/appointments/check-in: other server states', () => {
 		// Each is a different problem with a different fix, so none of them may
 		// borrow the wrong-code copy.
 		for (const [status, message] of [
-			[404, 'Janji temu tidak ditemukan.'],
+			[404, 'Kode tidak ditemukan.'],
 			[409, 'Janji temu tidak dapat check-in dengan status: completed'],
 			[429, 'Terlalu banyak percobaan. Coba lagi nanti.']
 		] as const) {
@@ -394,14 +409,13 @@ describe('/appointments/check-in: other server states', () => {
 			Promise.reject(new DOMException('aborted', 'AbortError'))
 		);
 		render(CheckIn);
-		await waitFor(() => expect(field('ID janji temu')).toBeTruthy());
-		await fireEvent.input(field('ID janji temu'), { target: { value: APPT_ID } });
+		await waitFor(() => expect(field('Kode check-in')).toBeTruthy());
 		await fireEvent.input(field('Kode check-in'), { target: { value: CODE } });
 		await fireEvent.click(screen.getByRole('button', { name: /^Check-In$/ }));
 		await new Promise((resolve) => setTimeout(resolve, 40));
 
 		expect(document.querySelector('[data-testid="checkin-error"]')).toBeNull();
-		expect(field('ID janji temu').value).toBe(APPT_ID);
+		expect(field('Kode check-in').value).toBe(CODE);
 	});
 });
 
@@ -409,7 +423,7 @@ describe('/appointments/check-in: structure', () => {
 	it('has exactly one h1 and a named landmark', async () => {
 		mockCheckin(() => jsonResponse({ success: true, data: TICKET }));
 		render(CheckIn);
-		await waitFor(() => expect(field('ID janji temu')).toBeTruthy());
+		await waitFor(() => expect(field('Kode check-in')).toBeTruthy());
 
 		expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
 		// The walk-in alternative is a nav with a name, so it is reachable as a
@@ -420,7 +434,7 @@ describe('/appointments/check-in: structure', () => {
 	it('marks an invalid control and links the message to it', async () => {
 		mockCheckin(() => jsonResponse({ success: true, data: TICKET }));
 		render(CheckIn);
-		await waitFor(() => expect(field('ID janji temu')).toBeTruthy());
+		await waitFor(() => expect(field('Kode check-in')).toBeTruthy());
 
 		await fireEvent.click(screen.getByRole('button', { name: /^Check-In$/ }));
 		await waitFor(() => {
@@ -444,9 +458,8 @@ describe('/appointments/check-in: structure', () => {
 		// citizen who already holds an appointment.
 		const calls = mockCheckin(() => jsonResponse({ success: true, data: TICKET }));
 		render(CheckIn);
-		await waitFor(() => expect(field('ID janji temu')).toBeTruthy());
+		await waitFor(() => expect(field('Kode check-in')).toBeTruthy());
 
-		await fireEvent.input(field('ID janji temu'), { target: { value: APPT_ID } });
 		await fireEvent.input(field('Kode check-in'), { target: { value: CODE } });
 		await fireEvent.click(screen.getByRole('button', { name: /^Check-In$/ }));
 		await waitFor(() => expect(calls).toHaveLength(1));

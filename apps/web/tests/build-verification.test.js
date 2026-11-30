@@ -129,7 +129,12 @@ assert(
 const bookingPath = path.join(root, 'src/routes/appointments/new/+page.svelte');
 const bookingContent = fs.readFileSync(bookingPath, 'utf-8');
 assert(bookingContent.includes('checkin_code'), 'Booking success UI should surface checkin_code');
-assert(bookingContent.includes('result.id'), 'Booking success UI should surface appointment id');
+// P-02: the confirmation no longer surfaces the appointment UUID anywhere —
+// the 6-character code is the only thing check-in needs, so the "Detail
+// teknis" disclosure and its result.id are gone, not moved.
+assert(!bookingContent.includes('result.id'), 'Booking success UI must not surface appointment id');
+assert(!bookingContent.includes('appointment_id'), 'Booking success UI must not mention appointment_id');
+assert(!bookingContent.includes('Detail teknis'), 'Booking success UI must not hide anything behind Detail teknis');
 
 /**
  * The admin READ pages must keep surfacing a per-row source marker — the field
