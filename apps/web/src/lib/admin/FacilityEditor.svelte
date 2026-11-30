@@ -24,6 +24,14 @@
 	 * The previous client `FacilityInput` type omitted it, which would have made
 	 * every created facility fall back to the column default for a value the
 	 * operator had just typed.
+	 *
+	 * `latitude`, `longitude`, and `is_demo` are included for the same reason:
+	 * the API has accepted them since migration 0016, but the editor did not
+	 * offer them, so a facility created or edited through the UI could never
+	 * gain coordinates — and without coordinates it never appears in
+	 * `/facilities/nearby`. The coordinates are optional: an empty field means
+	 * "not set", and a lone coordinate is accepted (the row simply stays out
+	 * of /nearby until both are set), matching the API.
 	 */
 	export let facility: AdminFacility | null = null;
 	export let busy: boolean = false;
@@ -65,7 +73,10 @@
 			phone: row.phone ?? '',
 			total_beds: String(row.total_beds ?? 0),
 			available_beds: String(row.available_beds ?? 0),
-			short_code: row.short_code ?? ''
+			short_code: row.short_code ?? '',
+			latitude: row.latitude == null ? '' : String(row.latitude),
+			longitude: row.longitude == null ? '' : String(row.longitude),
+			is_demo: row.is_demo ?? false
 		};
 	}
 
@@ -295,6 +306,74 @@
 		/>
 	</Field>
 
+	<div class="sigap-facility-editor__pair">
+		<Field
+			id="facility-latitude"
+			label="Lintang"
+			optional
+			error={shownErrors.latitude ?? ''}
+			helper="-90 sampai 90, contoh -6.2088 (titik atau koma)."
+			let:controlId
+			let:describedBy
+			let:invalid
+		>
+			<Input
+				id={controlId}
+				{describedBy}
+				{invalid}
+				type="text"
+				size={DENSITY.adminComfortable}
+				inputmode="decimal"
+				bind:value={values.latitude}
+			/>
+		</Field>
+
+		<Field
+			id="facility-longitude"
+			label="Bujur"
+			optional
+			error={shownErrors.longitude ?? ''}
+			helper="-180 sampai 180, contoh 106.8456 (titik atau koma)."
+			let:controlId
+			let:describedBy
+			let:invalid
+		>
+			<Input
+				id={controlId}
+				{describedBy}
+				{invalid}
+				type="text"
+				size={DENSITY.adminComfortable}
+				inputmode="decimal"
+				bind:value={values.longitude}
+			/>
+		</Field>
+	</div>
+
+	<p class="sigap-facility-editor__note" role="note">
+		Koordinat menentukan apakah faskes muncul di pencarian terdekat: faskes tanpa
+		lintang dan bujur tidak muncul di /nearby. Isi keduanya; bila hanya satu yang
+		diisi, faskes tetap tersimpan tapi belum muncul di /nearby.
+	</p>
+
+	<div class="sigap-facility-editor__checkfield">
+		<input
+			type="checkbox"
+			id="facility-is-demo"
+			bind:checked={values.is_demo}
+			class="sigap-facility-editor__checkfield-input"
+			aria-describedby="facility-is-demo-helper"
+		/>
+		<label class="sigap-facility-editor__checkfield-label" for="facility-is-demo">
+			Faskes demo
+		</label>
+	</div>
+	<p class="sigap-facility-editor__helper" id="facility-is-demo-helper">
+		Faskes demo adalah data contoh atau uji coba, bukan faskes nyata: faskes demo
+		tidak tampil di katalog publik dan pencarian terdekat. Jangan centang untuk
+		faskes sungguhan.
+	</p>
+
 	{#if submitError}
 		<p class="sigap-facility-editor__error" role="alert">{submitError}</p>
 	{/if}
@@ -339,6 +418,48 @@
 		font-size: var(--sigap-type-label);
 		line-height: 1.45;
 		color: var(--sigap-danger);
+	}
+
+	.sigap-facility-editor__note {
+		margin: 0;
+		font-size: var(--sigap-type-label);
+		line-height: 1.45;
+		color: var(--sigap-muted);
+	}
+
+	.sigap-facility-editor__checkfield {
+		display: flex;
+		align-items: center;
+		gap: var(--sigap-space-2);
+		height: var(--sigap-control-admin-comfortable);
+	}
+
+	.sigap-facility-editor__checkfield-input {
+		width: 16px;
+		height: 16px;
+		/* Native control colouring, so the checkbox matches the brand without a
+		   hand-rolled box that would lose the platform's own states. */
+		accent-color: var(--sigap-primary);
+	}
+
+	.sigap-facility-editor__checkfield-label {
+		display: flex;
+		align-items: center;
+		align-self: stretch;
+		font-size: var(--sigap-type-label);
+		color: var(--sigap-foreground);
+	}
+
+	.sigap-facility-editor__checkfield-input:focus-visible {
+		outline: 2px solid var(--sigap-primary);
+		outline-offset: 2px;
+	}
+
+	.sigap-facility-editor__helper {
+		margin: 0;
+		font-size: var(--sigap-type-label);
+		line-height: 1.45;
+		color: var(--sigap-muted);
 	}
 
 	.sigap-facility-editor__actions {

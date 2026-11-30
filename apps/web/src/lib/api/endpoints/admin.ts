@@ -66,6 +66,19 @@ export interface FacilityInput {
 	total_beds: number;
 	available_beds: number;
 	short_code: string;
+	/**
+	 * WGS84 coordinates (migration 0016). Null on create means "no
+	 * coordinates yet" — the row stays out of /facilities/nearby until both
+	 * are set. Omitted on update means "untouched": the PATCH handler has
+	 * no way to clear a coordinate, so the form never sends a null there.
+	 */
+	latitude?: number | null;
+	longitude?: number | null;
+	/**
+	 * True marks a demo/synthetic row, excluded from the public catalog and
+	 * /facilities/nearby by default. False (the default) is a real facility.
+	 */
+	is_demo?: boolean;
 }
 
 export function createFacility(

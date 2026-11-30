@@ -241,6 +241,11 @@ export interface AdminFacility {
 	available_beds: number;
 	is_active: boolean;
 	short_code: string;
+	/** `omitempty` on the wire; absent when the facility has no coordinates. */
+	latitude?: number | null;
+	longitude?: number | null;
+	/** False for a real facility; true marks a demo/synthetic row. */
+	is_demo?: boolean;
 	created_at?: string;
 	updated_at?: string;
 }
