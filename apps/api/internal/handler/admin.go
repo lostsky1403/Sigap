@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sigap/sigap/apps/api/internal/audit"
 	"github.com/sigap/sigap/apps/api/internal/auth"
+	"github.com/sigap/sigap/apps/api/internal/events"
 	"github.com/sigap/sigap/apps/api/internal/identity"
 	"github.com/sigap/sigap/apps/api/internal/notification"
 	"github.com/sigap/sigap/apps/api/internal/service"
@@ -111,6 +112,11 @@ type facilityResponse struct {
 	IsDemo        bool       `json:"is_demo"`
 	CreatedAt     *time.Time `json:"created_at,omitempty"`
 	UpdatedAt     *time.Time `json:"updated_at,omitempty"`
+	// BedsUpdatedAt is facilities.last_updated: the moment the bed counts
+	// were last changed. It is the only honest freshness signal for the
+	// numbers — updated_at moves on any edit (name, phone, ...), so it
+	// cannot say when the beds themselves changed.
+	BedsUpdatedAt *time.Time `json:"beds_updated_at,omitempty"`
 }
 
 // CreateFacilityRequest is the JSON body for facility creation.
@@ -227,13 +233,13 @@ func (h *AdminHandler) ListFacilities(w http.ResponseWriter, r *http.Request) {
 		rows, err = h.pool.Query(ctx,
 			`SELECT id, name, type, kecamatan, kabupaten_kota, provinsi,
 				phone, total_beds, available_beds, is_active, short_code,
-				latitude, longitude, is_demo
+				latitude, longitude, is_demo, last_updated
 			 FROM facilities ORDER BY name`)
 	} else {
 		rows, err = h.pool.Query(ctx,
 			`SELECT id, name, type, kecamatan, kabupaten_kota, provinsi,
 				phone, total_beds, available_beds, is_active, short_code,
-				latitude, longitude, is_demo
+				latitude, longitude, is_demo, last_updated
 			 FROM facilities
 			 WHERE id = ANY($1)
 			 ORDER BY name`, readSet.IDs)
@@ -250,7 +256,7 @@ func (h *AdminHandler) ListFacilities(w http.ResponseWriter, r *http.Request) {
 		var f facilityResponse
 		if err := rows.Scan(&f.ID, &f.Name, &f.Type, &f.Kecamatan, &f.KabupatenKota,
 			&f.Provinsi, &f.Phone, &f.TotalBeds, &f.AvailableBeds, &f.IsActive, &f.ShortCode,
-			&f.Latitude, &f.Longitude, &f.IsDemo); err != nil {
+			&f.Latitude, &f.Longitude, &f.IsDemo, &f.BedsUpdatedAt); err != nil {
 			writeError(w, http.StatusInternalServerError, "Gagal membaca data fasilitas.")
 			h.logAccess(r, actor, "facility.list", "error", err.Error())
 			return
@@ -312,11 +318,12 @@ func (h *AdminHandler) GetFacility(w http.ResponseWriter, r *http.Request) {
 	err = h.pool.QueryRow(ctx,
 		`SELECT id, name, type, address, kecamatan, kabupaten_kota, provinsi,
 			phone, total_beds, available_beds, is_active, short_code,
-			latitude, longitude, is_demo, created_at, updated_at
+			latitude, longitude, is_demo, created_at, updated_at, last_updated
 		 FROM facilities WHERE id = $1`, id).
 		Scan(&f.ID, &f.Name, &f.Type, &f.Address, &f.Kecamatan, &f.KabupatenKota,
 			&f.Provinsi, &f.Phone, &f.TotalBeds, &f.AvailableBeds, &f.IsActive,
-			&f.ShortCode, &f.Latitude, &f.Longitude, &f.IsDemo, &f.CreatedAt, &f.UpdatedAt)
+			&f.ShortCode, &f.Latitude, &f.Longitude, &f.IsDemo, &f.CreatedAt, &f.UpdatedAt,
+			&f.BedsUpdatedAt)
 
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -460,15 +467,21 @@ func (h *AdminHandler) UpdateFacility(w http.ResponseWriter, r *http.Request) {
 		args = append(args, *req.Phone)
 		argIdx++
 	}
+	// bedsChanged tracks whether this PATCH touches the bed counts. Only
+	// then does last_updated move: it stamps the beds, not the row, so a
+	// name or phone edit must not make stale bed numbers look fresh.
+	bedsChanged := false
 	if req.TotalBeds != nil {
 		setClauses = append(setClauses, fmt.Sprintf("total_beds = $%d", argIdx))
 		args = append(args, *req.TotalBeds)
 		argIdx++
+		bedsChanged = true
 	}
 	if req.AvailableBeds != nil {
 		setClauses = append(setClauses, fmt.Sprintf("available_beds = $%d", argIdx))
 		args = append(args, *req.AvailableBeds)
 		argIdx++
+		bedsChanged = true
 	}
 	if req.ShortCode != nil {
 		setClauses = append(setClauses, fmt.Sprintf("short_code = $%d", argIdx))
@@ -498,6 +511,9 @@ func (h *AdminHandler) UpdateFacility(w http.ResponseWriter, r *http.Request) {
 	}
 
 	setClauses = append(setClauses, "updated_at = NOW()")
+	if bedsChanged {
+		setClauses = append(setClauses, "last_updated = NOW()")
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
@@ -544,11 +560,37 @@ func (h *AdminHandler) UpdateFacility(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A bed change is broadcast so the admin facilities page — the one
+	// surface that shows bed counts — updates without a manual refresh.
+	// The payload is re-read from the row, so subscribers receive exactly
+	// what the database holds (including the last_updated just written).
+	// A publish failure must never turn a successful update into an error:
+	// the row is already committed, so a missed broadcast is at worst a
+	// stale screen until the next manual refresh.
+	if bedsChanged {
+		h.publishBedUpdated(ctx, id)
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"data":    map[string]string{"id": id},
 	})
 	h.logAccess(r, actor, "facility.updated", "ok", id)
+}
+
+// publishBedUpdated re-reads a facility's bed counts and stamp, then
+// broadcasts them on the SSE hub. Silent on any failure: the update has
+// already succeeded, and a re-read or broadcast error must not rewrite
+// the response.
+func (h *AdminHandler) publishBedUpdated(ctx context.Context, facilityID string) {
+	var availableBeds, totalBeds int
+	var lastUpdated time.Time
+	if err := h.pool.QueryRow(ctx,
+		`SELECT available_beds, total_beds, last_updated FROM facilities WHERE id = $1`,
+		facilityID).Scan(&availableBeds, &totalBeds, &lastUpdated); err != nil {
+		return
+	}
+	events.Bus.PublishBedUpdated(facilityID, availableBeds, totalBeds, lastUpdated)
 }
 
 // DeactivateFacility handles PATCH /api/v1/admin/facilities/{id}/deactivate.

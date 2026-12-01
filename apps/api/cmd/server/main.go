@@ -405,9 +405,11 @@ func main() {
 
 	mux.HandleFunc("/api/v1/queues/generate", enableCORS(qh.Generate))
 
-	// Real-time SSE endpoint for queue updates (Langkah 2). The stream carries
-	// queue events only — there is no live bed feed, so nothing here claims
-	// to push bed availability.
+	// Real-time SSE endpoint (Langkah 2, P-09). The stream carries two
+	// event types: queue_updated when a queue is generated, and bed_updated
+	// when an operator changes a facility's bed counts. Bed counts are
+	// still operator-maintained values — the stream only broadcasts what an
+	// operator typed, it is not a sync from any bed system.
 	// Wrapped for CORS so browser EventSource from localhost:3005 works when not using proxy
 	mux.HandleFunc("/api/v1/events/beds", enableCORS(events.Bus.ServeSSE))
 
