@@ -1,8 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/svelte';
-import { readable } from 'svelte/store';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 
 /**
  * `$app/stores` is only populated by a running SvelteKit router, which does
@@ -12,8 +11,20 @@ import { readable } from 'svelte/store';
  * page, because the frozen register action redirects to it.
  */
 const pageUrl = vi.hoisted(() => ({ current: new URL('http://localhost/auth/login') }));
+/*
+ * The store reads `pageUrl.current` at subscription time, not at import time:
+ * a test that navigates (sets `pageUrl.current` to a URL with a query flag)
+ * before rendering must see that URL. A plain `readable({ url:
+ * pageUrl.current })` would freeze the first URL forever, and the login
+ * page's `?registered=1` / `?reset=1` flags could never be tested.
+ */
 vi.mock('$app/stores', () => ({
-	page: readable({ url: pageUrl.current })
+	page: {
+		subscribe(run: (value: { url: URL }) => void) {
+			run({ url: pageUrl.current });
+			return () => {};
+		}
+	}
 }));
 
 const AuthForms = (await import('./AuthForms.svelte')).default;
@@ -232,6 +243,52 @@ describe('AuthForms states', () => {
 		expect(screen.queryByTestId('auth-unavailable')).toBeNull();
 	});
 
+	it('confirms a completed password reset the same way', async () => {
+		render(AuthForms, { mode: 'login', message: '', passwordReset: true });
+		await waitFor(() => expect(screen.getByTestId('auth-password-reset')).toBeTruthy());
+
+		expect(screen.getByTestId('auth-password-reset').getAttribute('role')).toBe('status');
+		expect(screen.getByTestId('auth-password-reset').textContent).toContain(
+			'Kata sandi berhasil diubah. Silakan masuk.'
+		);
+		expect(screen.queryByTestId('auth-error')).toBeNull();
+		expect(screen.queryByTestId('auth-registered')).toBeNull();
+	});
+
+	it('shows the reset confirmation when the login page carries ?reset=1', async () => {
+		pageUrl.current = new URL('http://localhost/auth/login?reset=1');
+		render(Login);
+		await waitFor(() => expect(screen.getByTestId('auth-password-reset')).toBeTruthy());
+	});
+
+	it('toggles the password visibility without changing the value', async () => {
+		render(AuthForms, { mode: 'login', message: '' });
+		await waitFor(() => expect(screen.getByTestId('auth-form')).toBeTruthy());
+		const password = document.querySelector('input[name="password"]') as HTMLInputElement;
+		expect(password.type).toBe('password');
+
+		await fireEvent.click(screen.getByLabelText('Tampilkan sandi'));
+		expect(password.type).toBe('text');
+		expect(screen.getByLabelText('Sembunyikan sandi')).toBeTruthy();
+
+		await fireEvent.click(screen.getByLabelText('Sembunyikan sandi'));
+		expect(password.type).toBe('password');
+	});
+
+	it('toggles each register password field independently', async () => {
+		render(AuthForms, { mode: 'register', message: '' });
+		await waitFor(() => expect(screen.getByTestId('auth-form')).toBeTruthy());
+		const toggles = screen.getAllByLabelText('Tampilkan sandi');
+		expect(toggles).toHaveLength(2);
+
+		const password = document.querySelector('input[name="password"]') as HTMLInputElement;
+		const confirm = document.querySelector('input[name="confirm"]') as HTMLInputElement;
+
+		await fireEvent.click(toggles[1]);
+		expect(confirm.type).toBe('text');
+		expect(password.type).toBe('password');
+	});
+
 	it('announces an error assertively and a confirmation politely', async () => {
 		render(AuthForms, { mode: 'login', message: 'Email atau kata sandi salah.' });
 		await waitFor(() => expect(screen.getByTestId('auth-error').getAttribute('role')).toBe('alert'));
@@ -289,6 +346,16 @@ describe('structure and accessibility', () => {
 		await waitFor(() => expect(document.querySelector('input[name="email"]')).toBeTruthy());
 		expect(screen.getByLabelText(/Email/)).toBeTruthy();
 		expect(screen.getByLabelText(/Kata sandi/)).toBeTruthy();
+	});
+
+	it('offers the forgot-password page from the login footer', async () => {
+		render(Login);
+		await waitFor(() =>
+			expect(screen.getByRole('link', { name: /Atur ulang kata sandi/ })).toBeTruthy()
+		);
+		expect(
+			screen.getByRole('link', { name: /Atur ulang kata sandi/ }).getAttribute('href')
+		).toBe('/auth/lupa-kata-sandi');
 	});
 
 	it('gives the register form its own hint for each of the three fields', async () => {

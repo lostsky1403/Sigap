@@ -30,8 +30,9 @@
 //   by the `databaseHooks.user.create.after` hook below; without it a new
 //   citizen's `sub` resolves to no `AppUserID` (see the hook's comment).
 // - Transactional mail (verification + password reset) goes through
-//   `./mail.ts`, which CAPTURES to `.local-preview/mail.log` for local dev.
-//   There is no SMTP transport; see `design/email-recovery-mfa.md`.
+//   `./mail.ts`: SMTP delivery when `SIGAP_SMTP_URL` + `SIGAP_MAIL_FROM` are
+//   configured, local capture to `.local-preview/mail.log` in a `local`
+//   environment, loudly dropped otherwise. See `design/email-recovery-mfa.md`.
 // - `twoFactor()` adds TOTP + backup codes for privileged staff. The MFA
 //   endpoints answer DB errors until the migration above is applied (reads are
 //   unaffected: the adapter does `select *`, so existing sign-in keeps working).
@@ -44,6 +45,8 @@ import { building } from "$app/environment";
 import { PostgresDialect } from "kysely";
 import { databaseConfigured, getPool } from "./db";
 import { assertActiveIdentity } from "./identity-status";
+import { assertMailConfig } from "./mail";
+import { emailVerificationRequired } from "./environment";
 import { sendMail } from "./mail";
 
 /**
@@ -113,10 +116,15 @@ function citizenDisplayName(user: { name?: unknown; email?: unknown }): string {
 	return localPart || email || "Pengguna SIGAP";
 }
 
+// Fail closed on a self-contradictory mail configuration before any request
+// is served: an SMTP URL set but incomplete, or email verification enforced
+// with no transport behind it. Skipped during `vite build` (no runtime env).
+// See `./mail.ts` `assertMailConfig`.
+assertMailConfig({ building });
+
 export const auth = betterAuth({
 	// See `resolveSecret` above: real secret, or a hard failure.
-	secret: resolveSecret(),
-	baseURL: process.env.BETTER_AUTH_URL || "http://127.0.0.1:5173",
+	secret: resolveSecret(),	baseURL: process.env.BETTER_AUTH_URL || "http://127.0.0.1:5173",
 	database: {
 		dialect: new PostgresDialect({ pool: getPool()! }),
 		type: "postgres",
@@ -225,10 +233,12 @@ export const auth = betterAuth({
 	// enforcing verification before a transport exists would lock every account
 	// out (mail is capture-only, see `./mail.ts`). The switch exists so the
 	// policy can be turned on by config the moment real delivery does.
+	// `assertMailConfig` above refuses to boot a non-local server that flips
+	// this on with no transport behind it.
 	emailAndPassword: {
 		enabled: true,
 		autoSignIn: false,
-		requireEmailVerification: process.env.SIGAP_REQUIRE_EMAIL_VERIFICATION === "true",
+		requireEmailVerification: emailVerificationRequired(),
 		// The reset link carries a one-hour token (pinned; library default is the
 		// same) and is single-use — better-auth consumes the `verification` row
 		// before the new password is written, so a replay after a successful

@@ -29,6 +29,19 @@
 	// message is the whole signal available. See the login page for the same
 	// reasoning; AuthForms owns the classification.
 	$: message = form?.message ?? '';
+
+	// The "check your inbox" expectation, set before the field is filled, not
+	// after. The action redirects to the login page the moment sign-up
+	// succeeds, so the person arriving at an inbox for a verification email
+	// needs to have been told to expect it. It is a caveat about the flow
+	// rather than a field of the form, so it renders outside the card.
+	//
+	// Shown only when verification is actually enforced: with it off, no
+	// verification email is ever sent, and telling anyone to check their
+	// inbox would be a promise the system cannot keep.
+	$: verificationNote = data?.emailVerificationRequired
+		? 'Setelah mendaftar, Anda kembali ke halaman masuk; periksa email bila verifikasi diaktifkan.'
+		: '';
 </script>
 
 <svelte:head>
@@ -38,6 +51,7 @@
 <AuthPanel
 	title="Daftar"
 	description="Buat akun untuk memantau status kunjungan dan janji temu Anda."
+	note={verificationNote}
 >
 	<AuthForms mode="register" {message} authConfigured={data?.authConfigured} />
 
@@ -45,15 +59,4 @@
 		Sudah punya akun?
 		<a href="/auth/login">Masuk</a>
 	</div>
-
-	<!--
-		Set expectations before the field is filled, not after. The action
-		redirects to the login page the moment sign-up succeeds, so the person
-		arriving at an inbox for a verification email needs to have been told
-		to expect it. It sits outside the card because it is a caveat about the
-		flow rather than a field of the form.
-	-->
-	<p slot="note">
-		Setelah mendaftar, Anda kembali ke halaman masuk; periksa email bila verifikasi diaktifkan.
-	</p>
 </AuthPanel>

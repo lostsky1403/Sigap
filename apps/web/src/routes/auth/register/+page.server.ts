@@ -1,11 +1,18 @@
 import { fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 import { auth } from '$lib/server/auth.better';
+import { emailVerificationRequired } from '$lib/server/environment';
 import { allowRegister } from '$lib/server/rate-limit';
 
-/** See the note in auth/login/+page.server.ts: announce this before typing. */
+/**
+ * See the note in auth/login/+page.server.ts: announce this before typing.
+ * `emailVerificationRequired` decides whether the page may promise a
+ * verification email at all — with verification off, no email is ever sent,
+ * so the note must not tell anyone to check their inbox.
+ */
 export const load: PageServerLoad = ({ locals }) => ({
-	authConfigured: Boolean(locals.auth)
+	authConfigured: Boolean(locals.auth),
+	emailVerificationRequired: emailVerificationRequired()
 });
 
 export const actions: Actions = {

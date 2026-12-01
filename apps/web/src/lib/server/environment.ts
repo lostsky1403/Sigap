@@ -20,3 +20,16 @@
 export function isLocalEnvironment(): boolean {
 	return (process.env.SIGAP_ENV || '').toLowerCase() === 'local';
 }
+
+/**
+ * Whether Better Auth enforces email verification before sign-in.
+ *
+ * One env comparison, read here so `auth.better.ts` (which enforces it) and
+ * `mail.ts` (which must fail closed when enforcement has no delivery behind
+ * it) cannot drift apart. Default off: enforcing verification before a real
+ * transport exists locks every account out — see
+ * `design/email-recovery-mfa.md` §7(4).
+ */
+export function emailVerificationRequired(): boolean {
+	return process.env.SIGAP_REQUIRE_EMAIL_VERIFICATION === 'true';
+}
