@@ -22,7 +22,9 @@
 		type FacilityFormValues
 	} from '$lib/admin/facilityForm';
 	import { runAdminMutation } from '$lib/admin/adminMutation';
-	import { formatNumber } from '$lib/domain/format';
+	import { applyBedUpdated, createBedEventStream } from '$lib/admin/bedEvents';
+	import type { BedEventStream } from '$lib/admin/bedEvents';
+	import { formatNumber, formatRelativeTime } from '$lib/domain/format';
 	import { isEmptyScope } from '$lib/admin/readState';
 	import { RADIUS } from '$lib/design/tokens';
 	import { getSession, subscribeToSession } from '$lib/stores/session';
@@ -62,10 +64,23 @@
 	let refreshing = false;
 	/** When the rows on screen were last confirmed by the server. */
 	let loadedAt: Date | null = null;
+	/**
+	 * Whether the bed-update stream is currently connected. False until the
+	 * first open event — the header must not claim "Live" before the stream
+	 * has actually opened. When false, the table is a snapshot again and the
+	 * operator refreshes manually with Perbarui.
+	 */
+	let bedStreamLive = false;
+	/** The open SSE subscription, if any. Owned by this page's lifecycle. */
+	let bedStream: BedEventStream | null = null;
 	let hasSession = getSession().hasSession;
 	let unsubscribeSession: (() => void) | undefined;
 
-	onDestroy(() => unsubscribeSession?.());
+	onDestroy(() => {
+		unsubscribeSession?.();
+		bedStream?.stop();
+		bedStream = null;
+	});
 
 	onMount(async () => {
 		unsubscribeSession = subscribeToSession((session) => {
@@ -83,6 +98,20 @@
 			error = result.error;
 		}
 		loading = false;
+
+		// P-09: subscribe to bed updates. An event applies its payload
+		// directly to the matching row — no re-read, and no claim about the
+		// rest of the table, whose freshness `loadedAt` still describes.
+		// `loadedAt` is deliberately NOT moved here: one row's update does
+		// not re-confirm the other rows.
+		bedStream = createBedEventStream({
+			onBedUpdated: (event) => {
+				facilities = applyBedUpdated(facilities, event);
+			},
+			onStatusChange: (status) => {
+				bedStreamLive = status === 'live';
+			}
+		});
 	});
 
 	/** A location line built only from fields the list actually returns. */
@@ -282,6 +311,21 @@
 		subtitle="Fasilitas dalam lingkup akses Anda. Penonaktifan bersifat permanen dan tidak dapat dibatalkan."
 	>
 		<svelte:fragment slot="aside">
+			<!--
+				The stream badge states only what the connection is doing
+				right now. "Live" means this tab holds an open EventSource
+				and a bed edit anywhere will land in the table without a
+				refresh; "Tidak live" means the table is a snapshot again
+				and Perbarui is the way to fresh data.
+			-->
+			<span
+				class="sigap-facility-live"
+				class:sigap-facility-live--on={bedStreamLive}
+				aria-live="polite"
+				title="Perubahan kasur masuk otomatis saat terhubung; bila tidak live, gunakan Perbarui."
+			>
+				{bedStreamLive ? 'Live' : 'Tidak live'}
+			</span>
 			<AdminFreshness {loadedAt} refreshing={refreshing} onRefresh={() => void refreshFacilities()} />
 		</svelte:fragment>
 	</AdminPageHeader>
@@ -330,6 +374,18 @@
 					<td class="sigap-table-col-secondary">{facility.phone || '-'}</td>
 					<td class="sigap-table-col-secondary sigap-facility-row__beds">
 						{formatNumber(facility.available_beds)} / {formatNumber(facility.total_beds)}
+						{#if facility.beds_updated_at}
+							<!--
+								Inline, not stacked: the admin band is frozen at
+								40px and a second line would grow the row. The
+								stamp is the point of P-09 — it says when THESE
+								numbers were last changed, where updated_at
+								cannot (it moves on any edit).
+							-->
+							<span class="sigap-facility-row__beds-updated">
+								· Diperbarui {formatRelativeTime(facility.beds_updated_at)}
+							</span>
+						{/if}
 					</td>
 					<td class="sigap-facility-row__state">
 						<!--
@@ -536,6 +592,22 @@
 	.sigap-facility-row__beds {
 		font-variant-numeric: tabular-nums;
 		white-space: nowrap;
+	}
+
+	.sigap-facility-row__beds-updated {
+		font-size: var(--sigap-type-micro);
+		color: var(--sigap-muted);
+	}
+
+	.sigap-facility-live {
+		font-size: var(--sigap-type-caption);
+		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
+		color: var(--sigap-muted);
+	}
+
+	.sigap-facility-live--on {
+		color: var(--sigap-success);
 	}
 
 	/*

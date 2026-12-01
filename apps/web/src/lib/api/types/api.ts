@@ -321,6 +321,12 @@ export interface AdminFacility {
 	is_demo?: boolean;
 	created_at?: string;
 	updated_at?: string;
+	/**
+	 * When the bed counts were last changed (facilities.last_updated).
+	 * The list endpoint returns it since P-09; absent on rows read before
+	 * that change or on any payload that predates it.
+	 */
+	beds_updated_at?: string;
 }
 
 export interface AdminQueueTicket {

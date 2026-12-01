@@ -28,7 +28,8 @@ Tujuan: memberikan transparansi ketersediaan fasilitas kesehatan dan kemudahan p
 
 - **Frontend**: SvelteKit (Svelte 5 runes) + Tailwind + desain sistem minimalis (headless primitives jika diperlukan)
 - **Core API & Routing**: Go (net/http + gRPC client)
-- **Mesin Antrean & Sinkronisasi Kasur**: Rust (tonic gRPC + sqlx)
+- **Mesin Antrean**: Rust (tonic gRPC + sqlx)
+- **Ketersediaan kasur**: input manual operator; perubahan disiarkan live ke halaman admin Fasilitas via SSE (tidak ada sinkronisasi dari SIMRS atau sistem lain)
 - **Komunikasi internal**: gRPC (kontrak di `protos/sigap/queue_engine.proto`)
 - **Database**: PostgreSQL + migrasi SQL murni (satu sumber kebenaran)
 - **Monorepo**: pnpm (web) + Go modules + Cargo + Makefile untuk orkestrasi
@@ -68,7 +69,7 @@ flowchart TD
 - Frontend talks to Go API (queue submission + real-time SSE).
 - Go enforces rate limiting (phone + facility per day) then delegates the critical atomic queue generation to the Rust engine over gRPC.
 - Rust engine performs the high-safety transaction (FOR UPDATE on daily counters) against PostgreSQL and returns the result **including micro-second execution time** for traceability.
-- Successful queue creation triggers an SSE event that the frontend listens to for live UI updates (no page refresh).
+- Successful queue creation triggers a `queue_updated` SSE event, and an operator's bed edit triggers a `bed_updated` event. The admin facilities page listens to the stream and updates the changed row live (no page refresh); other pages do not subscribe.
 
 ## Struktur Direktori (Monorepo)
 
@@ -339,7 +340,7 @@ curl -X POST http://localhost:8080/api/v1/queues/generate \
   -d '{"facilityId":"f1","patient":{"fullName":"Test Warga","phone":"081234567890"}}'
 ```
 
-Anda akan melihat **processing_time** dalam response (contoh: `"processing_time":"87µs"`) dan UI web akan langsung update real-time via SSE tanpa refresh.
+Anda akan melihat **processing_time** dalam response (contoh: `"processing_time":"87µs"`). Untuk melihat SSE bekerja, ubah jumlah kasur sebuah faskes dari halaman admin Fasilitas — barisnya diperbarui langsung tanpa refresh (event `bed_updated`). Membuat antrean tidak mengubah angka kasur, jadi tidak ada baris yang bergerak karenanya.
 
 Untuk stop:
 
