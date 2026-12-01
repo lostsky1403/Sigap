@@ -1,5 +1,6 @@
 import type { ApiError } from '$lib/api/errors';
 import { isAbort } from '$lib/api/errors';
+import type { PatientStatus } from '$lib/api/types/api';
 
 /**
  * Shared vocabulary for the three transactional citizen flows.
@@ -488,6 +489,42 @@ export function visitGuidance(
 		case 'selesai':
 			return 'Kunjungan Anda telah selesai.';
 	}
+}
+
+/**
+ * True when a resolved visit can no longer move.
+ *
+ * The appointment, the ticket, and the check-in label each carry their own
+ * terminal value, and any one of them ending the visit is enough: a ticket
+ * can be cancelled without the appointment row being updated, and a completed
+ * appointment can still carry a stale queue status. The three sources are
+ * therefore OR-ed rather than trusting one of them.
+ *
+ * `skipped` is deliberately NOT terminal. A passed-over ticket can be
+ * re-queued by the operator, so a citizen who was skipped may still be
+ * served; stopping the refresh there would freeze them on a number that is
+ * about to move again.
+ *
+ * An unrecognised value is not terminal either. A status added on the
+ * backend must keep refreshing until a known terminal value arrives, rather
+ * than being frozen on the assumption that unknown means finished.
+ */
+export function isTerminalPatientStatus(status: PatientStatus): boolean {
+	if (
+		status.appointment_status === 'completed' ||
+		status.appointment_status === 'cancelled' ||
+		status.appointment_status === 'no_show'
+	) {
+		return true;
+	}
+	if (status.queue_status === 'completed' || status.queue_status === 'cancelled') {
+		return true;
+	}
+	return (
+		status.checkin_status === 'selesai' ||
+		status.checkin_status === 'dibatalkan' ||
+		status.checkin_status === 'tidak_hadir'
+	);
 }
 
 /* ------------------------------------------------------------------ *
