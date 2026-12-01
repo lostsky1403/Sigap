@@ -129,7 +129,12 @@ const manifest = [
 	},
 	{ route: 'patient/status/+server.ts', methods: { GET: ['`/api/v1/patient/status${query}`'] } },
 	{ route: 'patient/appointments/+server.ts', methods: { GET: ["'/api/v1/patient/appointments'"] } },
-	{ route: 'public/facilities/+server.ts', methods: { GET: ['`${resolved.base}/api/v1/public/facilities`'] } },
+	{ route: 'public/facilities/+server.ts', methods: { GET: ['`${resolved.base}/api/v1/public/facilities${query}`'] } },
+	{
+		route: 'public/facilities/[id]/+server.ts',
+		methods: { GET: ['`${resolved.base}/api/v1/public/facilities/${encodeURIComponent(event.params.id ?? \'\')}${query}`'] }
+	},
+	{ route: 'public/schedules/+server.ts', methods: { GET: ['`${resolved.base}/api/v1/public/schedules${query}`'] } },
 	{ route: 'public/service-units/+server.ts', methods: { GET: ['`${resolved.base}/api/v1/public/service-units${query}`'] } },
 	{ route: 'queues/generate/+server.ts', methods: { POST: ['`${resolved.base}/api/v1/queues/generate`'] } }
 ];
@@ -137,7 +142,7 @@ const manifest = [
 assert.deepEqual(
 	discoveredRoutes,
 	manifest.map(({ route }) => route).sort(),
-	'Proxy manifest must cover exactly the 30 API proxy files'
+	'Proxy manifest must cover exactly the 32 API proxy files'
 );
 
 const methodBlock = (source, method) => {
@@ -424,6 +429,9 @@ for (const route of [
 	'admin/organizations/+server.ts',
 	'admin/queues/+server.ts',
 	'patient/status/+server.ts',
+	'public/facilities/+server.ts',
+	'public/facilities/[id]/+server.ts',
+	'public/schedules/+server.ts',
 	'public/service-units/+server.ts'
 ]) {
 	assert.ok(forwardsQuery(route), `${route} must forward event.url.search to the API`);
@@ -433,8 +441,7 @@ for (const route of [
 	'admin/facilities/+server.ts',
 	'admin/appointments/+server.ts',
 	'admin/schedules/+server.ts',
-	'admin/service-units/+server.ts',
-	'public/facilities/+server.ts'
+	'admin/service-units/+server.ts'
 ]) {
 	assert.ok(
 		!forwardsQuery(route),

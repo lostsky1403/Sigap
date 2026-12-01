@@ -36,6 +36,9 @@ var Registry = []Route{
 	{Method: http.MethodGet, Path: "/api/v1/events/beds"},
 	{Method: http.MethodGet, Path: "/api/v1/facilities/nearby"},
 	{Method: http.MethodGet, Path: "/api/v1/public/facilities"},
+	// P-08: the detail route is a prefix entry so a concrete id path
+	// matches; the mux pattern is /api/v1/public/facilities/{id}.
+	{Method: http.MethodGet, Path: "/api/v1/public/facilities/", Prefix: true},
 	{Method: http.MethodGet, Path: "/api/v1/public/service-units"},
 	{Method: http.MethodGet, Path: "/api/v1/public/schedules"},
 	{Method: http.MethodGet, Path: "/api/v1/patient/status"},

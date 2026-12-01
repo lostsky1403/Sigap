@@ -120,6 +120,9 @@ func TestRegionalScenarios_CitizenCrossOrgDiscoveryAndBooking(t *testing.T) {
 
 	// --- Discovery: the PUBLIC catalog surfaces BOTH orgs' facilities and never
 	// leaks org-internal records (organization_id or operational fields).
+	// Address and phone are NOT in the forbidden list: P-08 makes them the
+	// facility's public contact info, so their presence here is the contract,
+	// not a leak.
 	ch := NewCatalogHandler(pool)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/public/facilities", nil)
 	rec := httptest.NewRecorder()
@@ -131,7 +134,7 @@ func TestRegionalScenarios_CitizenCrossOrgDiscoveryAndBooking(t *testing.T) {
 	if !strings.Contains(body, facA) || !strings.Contains(body, facB) {
 		t.Fatalf("public catalog must surface both orgs' facilities; got %s", body)
 	}
-	for _, forbidden := range []string{"organization_id", "address", "phone", "total_beds", "available_beds"} {
+	for _, forbidden := range []string{"organization_id", "total_beds", "available_beds"} {
 		if strings.Contains(body, `"`+forbidden+`"`) {
 			t.Fatalf("public catalog leaked org-internal field %q: %s", forbidden, body)
 		}

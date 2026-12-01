@@ -37,6 +37,9 @@ import (
 // the point.
 var publicCatalogPaths = []string{
 	"/api/v1/public/facilities",
+	// P-08: the detail route, exercised with a concrete id so the prefix
+	// Registry entry has to match a real path, not just the pattern.
+	"/api/v1/public/facilities/11111111-1111-4111-8111-111111111111",
 	"/api/v1/public/service-units",
 	"/api/v1/public/schedules",
 }

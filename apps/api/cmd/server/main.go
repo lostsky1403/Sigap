@@ -141,6 +141,8 @@ func registerAdminRoutes(mux *http.ServeMux, adminH *handler.AdminHandler) {
 // public_catalog_routing_test.go asserts against this real registration.
 func registerPublicCatalogRoutes(mux *http.ServeMux, catalogH *handler.CatalogHandler) {
 	mux.HandleFunc("/api/v1/public/facilities", enableCORS(catalogH.ListPublicFacilities))
+	// P-08: one facility with its service units, for /faskes/[id].
+	mux.HandleFunc("/api/v1/public/facilities/{id}", enableCORS(catalogH.GetPublicFacility))
 	mux.HandleFunc("/api/v1/public/service-units", enableCORS(catalogH.ListPublicServiceUnits))
 	// P-03: public slot availability for the booking flow — same
 	// no-auth, minimal-fields contract as the rest of the catalog.
@@ -414,8 +416,9 @@ func main() {
 	// values with a beds_updated_at timestamp — never presented as live.
 	mux.HandleFunc("/api/v1/facilities/nearby", enableCORS(facilitiesNearbyHandler(dbPool)))
 
-	// Public catalog endpoints: no auth required; return minimal fields for
-	// the patient booking flow (AUDIT-1801).
+	// Public catalog endpoints: no auth required; return the public contact
+	// info and today's opening window for the patient booking flow
+	// (AUDIT-1801). Bed counts stay out — see CatalogHandler.
 	if dbPool != nil {
 		registerPublicCatalogRoutes(mux, handler.NewCatalogHandler(dbPool))
 		slog.Info("public catalog routes registered")

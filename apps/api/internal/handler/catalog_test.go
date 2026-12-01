@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,15 +18,18 @@ import (
 // The public facility catalog wire contract.
 //
 // This file is the guard rail for the Phase 3B2.1 additive change that put
-// `type` on the public wire. It is written as an allowlist test rather than a
-// "contains type" test on purpose: the danger of exposing one more field on a
-// public endpoint is that the *next* field follows, and each addition looks
-// individually reasonable. Pinning the complete key set means any future
-// addition has to edit this file and be argued for explicitly, which is the
-// point.
+// `type` on the public wire, extended by P-08 with the public contact info
+// (address, region, phone) and today's opening window. It is written as an
+// allowlist test rather than a "contains type" test on purpose: the danger
+// of exposing one more field on a public endpoint is that the *next* field
+// follows, and each addition looks individually reasonable. Pinning the
+// complete key set means any future addition has to edit this file and be
+// argued for explicitly, which is the point.
 //
 // The absence assertions are the load-bearing ones. `type` is a public
-// classification, so exposing it is safe. `total_beds` and `available_beds`
+// classification, so exposing it is safe. Address and phone are the
+// facility's public contact info (P-08): a catalog that hides the address
+// cannot tell a citizen where to go. `total_beds` and `available_beds`
 // look equally harmless and are not: they are operational data an operator
 // maintains by hand, and a stale bed count on a public page reads as a live
 // claim about a real hospital.
@@ -37,20 +41,24 @@ var facilityTypeEnumValues = []string{"puskesmas", "rumah_sakit"}
 
 // adminOnlyFacilityFields are fields the admin API returns that the public
 // catalog must never carry. Sourced from facilityResponse in admin.go.
+// Address, region, and phone are NOT here: P-08 makes them public contact
+// info, so they left this list deliberately.
 var adminOnlyFacilityFields = []string{
-	"address",
-	"kecamatan",
-	"kabupaten_kota",
-	"provinsi",
-	"phone",
 	"total_beds",
 	"available_beds",
 	"created_at",
 	"updated_at",
 }
 
-// allowedPublicFacilityFields is the complete, intended public key set.
-var allowedPublicFacilityFields = []string{"id", "name", "short_code", "type", "is_active"}
+// alwaysPresentPublicFacilityFields is the complete key set every public
+// catalog row carries. Optional fields (latitude, longitude, distance_km,
+// today_open, today_close) are omitempty on the wire and are asserted by
+// their own tests, not here: a facility without coordinates or without a
+// schedule today legitimately lacks them.
+var alwaysPresentPublicFacilityFields = []string{
+	"id", "name", "short_code", "type", "is_active",
+	"address", "kecamatan", "kabupaten_kota", "provinsi", "phone",
+}
 
 func setupCatalogTest(t *testing.T) (*pgxpool.Pool, *CatalogHandler) {
 	t.Helper()
@@ -138,7 +146,9 @@ func publicFacilityRows(t *testing.T, envelope map[string]any) []map[string]any 
 	return rows
 }
 
-// A. The response carries exactly id, name, short_code, type, is_active.
+// A. The response carries exactly the always-present public fields.
+// Optional fields (latitude, longitude, distance_km, today_open,
+// today_close) are omitempty and asserted by their own tests.
 func TestListPublicFacilities_ExactFieldSet(t *testing.T) {
 	pool, h := setupCatalogTest(t)
 	seedCatalogFacility(t, pool, "Faskes Kontrak Field", "puskesmas", true)
@@ -155,7 +165,7 @@ func TestListPublicFacilities_ExactFieldSet(t *testing.T) {
 			got = append(got, key)
 		}
 		sort.Strings(got)
-		want := append([]string(nil), allowedPublicFacilityFields...)
+		want := append([]string(nil), alwaysPresentPublicFacilityFields...)
 		sort.Strings(want)
 
 		// Compare the whole key set, not a subset. An extra key fails here
@@ -266,8 +276,10 @@ func TestListPublicFacilities_NoAdminOnlyFields(t *testing.T) {
 
 // D (structural). The exact-key-set test above already fails on any extra
 // field; this one names the specific ones so a regression message says what
-// leaked rather than just "field set drifted".
-func TestListPublicFacilities_ExplicitlyNoBedCountsOrAddress(t *testing.T) {
+// leaked rather than just "field set drifted". Bed counts are the ones that
+// must never leak: address and phone left this list with P-08, deliberately,
+// because they are the facility's public contact info.
+func TestListPublicFacilities_ExplicitlyNoBedCounts(t *testing.T) {
 	pool, h := setupCatalogTest(t)
 	seedCatalogFacility(t, pool, "Faskes Bebas Informasi", "rumah_sakit", true)
 
@@ -280,8 +292,7 @@ func TestListPublicFacilities_ExplicitlyNoBedCountsOrAddress(t *testing.T) {
 	// under a name the allowlist test did not anticipate.
 	body := string(raw)
 	for _, forbidden := range []string{
-		"total_beds", "available_beds", "address", "phone",
-		"kecamatan", "kabupaten_kota", "provinsi",
+		"total_beds", "available_beds",
 	} {
 		if strings.Contains(body, forbidden) {
 			t.Errorf("public response body contains %q", forbidden)
@@ -447,5 +458,295 @@ func TestPublicServiceUnits_ToleratesNullCode(t *testing.T) {
 	// types this field as `code: string`.
 	if got, present := byID[nullID]; !present || got != "" {
 		t.Errorf("null-code unit: expected an empty-string code, got %q (present=%v)", got, present)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// P-08: public contact info, distance, today's hours, facility detail.
+// ---------------------------------------------------------------------------
+
+// seedCatalogFacilityGeo inserts a facility with coordinates and a demo
+// flag. Latitude/longitude may be nil (no coordinates). Cleanup deletes the
+// facility, which cascades to its service units and schedules.
+func seedCatalogFacilityGeo(t *testing.T, pool *pgxpool.Pool, name, facilityType string, isActive bool, lat, lon *float64, isDemo bool) string {
+	t.Helper()
+	ctx := context.Background()
+	id := uuid.NewString()
+	_, err := pool.Exec(ctx,
+		`INSERT INTO facilities (id, name, type, address, kecamatan, kabupaten_kota, provinsi,
+			phone, total_beds, available_beds, short_code, is_active, latitude, longitude, is_demo)
+		 VALUES ($1, $2, $3, 'Jl. Uji No. 1', 'Kec. Uji', 'Kab. Uji', 'Prov. Uji',
+			'021-9999999', 42, 17, 'UJI', $4, $5, $6, $7)`,
+		id, name, facilityType, isActive, lat, lon, isDemo)
+	if err != nil {
+		t.Fatalf("seed geo facility: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM facilities WHERE id = $1`, id)
+	})
+	return id
+}
+
+// seedCatalogUnit inserts one active service unit for a facility.
+func seedCatalogUnit(t *testing.T, pool *pgxpool.Pool, facilityID, name, code string) string {
+	t.Helper()
+	id := uuid.NewString()
+	_, err := pool.Exec(context.Background(),
+		`INSERT INTO service_units (id, facility_id, name, code, description, is_active)
+		 VALUES ($1, $2, $3, $4, $5, true)`,
+		id, facilityID, name, code, "Unit uji "+name)
+	if err != nil {
+		t.Fatalf("seed unit: %v", err)
+	}
+	return id
+}
+
+// seedCatalogScheduleToday inserts one active schedule 09:00–12:00 for
+// today (WIB) on a unit. No practitioner: the admin UI creates schedules
+// without one, and P-08 shows hours per unit, never a doctor name.
+func seedCatalogScheduleToday(t *testing.T, pool *pgxpool.Pool, facilityID, unitID string) string {
+	t.Helper()
+	id := uuid.NewString()
+	today := serviceDayDate(time.Now())
+	_, err := pool.Exec(context.Background(),
+		`INSERT INTO practitioner_schedules (id, facility_id, practitioner_id, service_unit_id,
+		        schedule_date, start_time, end_time, slot_minutes, capacity_per_slot, is_active)
+		 VALUES ($1, $2, NULL, $3, $4, '09:00', '12:00', 30, 3, true)`,
+		id, facilityID, unitID, today)
+	if err != nil {
+		t.Fatalf("seed schedule: %v", err)
+	}
+	return id
+}
+
+// callPublicFacilitiesPath issues a public catalog request for an arbitrary
+// path (query strings included) with no credentials at all.
+func callPublicFacilitiesPath(t *testing.T, h *CatalogHandler, path string) (int, map[string]any) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	rec := httptest.NewRecorder()
+	h.ListPublicFacilities(rec, req)
+
+	var envelope map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	return rec.Code, envelope
+}
+
+// rowByID finds one catalog row by id, failing the test when it is absent.
+func rowByID(t *testing.T, rows []map[string]any, id string) map[string]any {
+	t.Helper()
+	for _, row := range rows {
+		if row["id"] == id {
+			return row
+		}
+	}
+	t.Fatalf("no catalog row with id %s in %d rows", id, len(rows))
+	return nil
+}
+
+// F. The public contact info carries the seeded values.
+func TestListPublicFacilities_ContactInfoPublic(t *testing.T) {
+	pool, h := setupCatalogTest(t)
+	id := seedCatalogFacility(t, pool, "Faskes Kontak Publik", "puskesmas", true)
+
+	_, envelope := callPublicFacilities(t, h)
+	row := rowByID(t, publicFacilityRows(t, envelope), id)
+	for key, want := range map[string]string{
+		"address":        "Jl. Uji No. 1",
+		"kecamatan":      "Kec. Uji",
+		"kabupaten_kota": "Kab. Uji",
+		"provinsi":       "Prov. Uji",
+		"phone":          "021-9999999",
+	} {
+		if got, ok := row[key].(string); !ok || got != want {
+			t.Errorf("field %q: got %v, want %q", key, row[key], want)
+		}
+	}
+}
+
+// G. Distance: with ?lat&lon the row carries distance_km and the list is
+// nearest-first; without coordinates the key is absent on every row.
+func TestListPublicFacilities_DistanceWithCoords(t *testing.T) {
+	pool, h := setupCatalogTest(t)
+	nearLat, nearLon := -6.2000, 106.8000
+	farLat, farLon := -6.9000, 107.6000
+	nearID := seedCatalogFacilityGeo(t, pool, "Faskes Dekat", "puskesmas", true, &nearLat, &nearLon, false)
+	farID := seedCatalogFacilityGeo(t, pool, "Faskes Jauh", "rumah_sakit", true, &farLat, &farLon, false)
+	noCoordID := seedCatalogFacility(t, pool, "Faskes Tanpa Koordinat", "puskesmas", true)
+
+	_, envelope := callPublicFacilitiesPath(t, h, "/api/v1/public/facilities?lat=-6.2&lon=106.8")
+	rows := publicFacilityRows(t, envelope)
+	near := rowByID(t, rows, nearID)
+	far := rowByID(t, rows, farID)
+	noCoord := rowByID(t, rows, noCoordID)
+
+	nearDist, ok := near["distance_km"].(float64)
+	if !ok {
+		t.Fatalf("near row has no numeric distance_km: %v", near["distance_km"])
+	}
+	// Same point as the query: a rounding-level distance, not a city away.
+	if nearDist > 0.01 {
+		t.Errorf("near row distance_km = %v, want ~0", nearDist)
+	}
+	farDist, ok := far["distance_km"].(float64)
+	if !ok {
+		t.Fatalf("far row has no numeric distance_km: %v", far["distance_km"])
+	}
+	if farDist < 50 {
+		t.Errorf("far row distance_km = %v, want > 50", farDist)
+	}
+	if _, present := noCoord["distance_km"]; present {
+		t.Errorf("facility without coordinates carries distance_km %v", noCoord["distance_km"])
+	}
+	// Nearest first: the near row must precede the far row in the list.
+	nearIdx, farIdx := -1, -1
+	for i, row := range rows {
+		switch row["id"] {
+		case nearID:
+			nearIdx = i
+		case farID:
+			farIdx = i
+		}
+	}
+	if nearIdx < 0 || farIdx < 0 || nearIdx > farIdx {
+		t.Errorf("list is not nearest-first: near at %d, far at %d", nearIdx, farIdx)
+	}
+
+	// Without coordinates there is no distance on any row.
+	_, plain := callPublicFacilities(t, h)
+	for _, row := range publicFacilityRows(t, plain) {
+		if _, present := row["distance_km"]; present {
+			t.Errorf("row without ?lat&lon carries distance_km %v", row["distance_km"])
+		}
+	}
+}
+
+// H. Invalid coordinates are a 400, not a silent ignore.
+func TestListPublicFacilities_InvalidCoords(t *testing.T) {
+	pool, h := setupCatalogTest(t)
+	seedCatalogFacility(t, pool, "Faskes Koordinat", "puskesmas", true)
+
+	for _, path := range []string{
+		"/api/v1/public/facilities?lat=abc&lon=106.8",
+		"/api/v1/public/facilities?lat=-6.2",
+		"/api/v1/public/facilities?lat=0&lon=0",
+	} {
+		status, envelope := callPublicFacilitiesPath(t, h, path)
+		if status != http.StatusBadRequest {
+			t.Errorf("GET %s: got %d, want 400 (%v)", path, status, envelope)
+		}
+	}
+}
+
+// I. Today's window: a schedule today yields today_open/today_close in
+// WIB "HH:MM"; no schedule today yields neither key.
+func TestListPublicFacilities_TodayHours(t *testing.T) {
+	pool, h := setupCatalogTest(t)
+	withID := seedCatalogFacility(t, pool, "Faskes Ada Jadwal", "puskesmas", true)
+	unitID := seedCatalogUnit(t, pool, withID, "Poli Umum", "PU")
+	seedCatalogScheduleToday(t, pool, withID, unitID)
+	withoutID := seedCatalogFacility(t, pool, "Faskes Tanpa Jadwal", "puskesmas", true)
+
+	_, envelope := callPublicFacilities(t, h)
+	rows := publicFacilityRows(t, envelope)
+
+	with := rowByID(t, rows, withID)
+	if got := with["today_open"]; got != "09:00" {
+		t.Errorf("today_open = %v, want 09:00", got)
+	}
+	if got := with["today_close"]; got != "12:00" {
+		t.Errorf("today_close = %v, want 12:00", got)
+	}
+	without := rowByID(t, rows, withoutID)
+	if _, present := without["today_open"]; present {
+		t.Errorf("facility without a schedule today carries today_open %v", without["today_open"])
+	}
+	if _, present := without["today_close"]; present {
+		t.Errorf("facility without a schedule today carries today_close %v", without["today_close"])
+	}
+}
+
+// callPublicFacilityDetail serves one detail request through a real mux so
+// r.PathValue("id") is populated exactly as the production registration
+// does it. Calling the handler directly would leave PathValue empty and
+// measure the test harness instead of the handler.
+func callPublicFacilityDetail(t *testing.T, h *CatalogHandler, path string) (int, map[string]any) {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/public/facilities/{id}", h.GetPublicFacility)
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	var envelope map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	return rec.Code, envelope
+}
+
+// J. The detail endpoint returns the facility, its units, and per-unit
+// hours; unknown, inactive, and demo ids are 404; a malformed id is 400.
+func TestGetPublicFacility_Detail(t *testing.T) {
+	pool, h := setupCatalogTest(t)
+	id := seedCatalogFacilityGeo(t, pool, "Faskes Detail", "rumah_sakit", true, nil, nil, false)
+	unitID := seedCatalogUnit(t, pool, id, "Poli Umum", "PU")
+	seedCatalogScheduleToday(t, pool, id, unitID)
+	otherUnitID := seedCatalogUnit(t, pool, id, "Poli Gigi", "PG")
+
+	status, envelope := callPublicFacilityDetail(t, h, "/api/v1/public/facilities/"+id)
+	if status != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %v", status, envelope)
+	}
+	data, ok := envelope["data"].(map[string]any)
+	if !ok {
+		t.Fatalf("envelope has no data object: %v", envelope)
+	}
+	if data["name"] != "Faskes Detail" || data["address"] != "Jl. Uji No. 1" || data["phone"] != "021-9999999" {
+		t.Errorf("detail fields mismatch: %v", data)
+	}
+	units, ok := data["service_units"].([]any)
+	if !ok || len(units) != 2 {
+		t.Fatalf("expected 2 service units, got %v", data["service_units"])
+	}
+	byID := map[string]map[string]any{}
+	for _, raw := range units {
+		u, ok := raw.(map[string]any)
+		if !ok {
+			t.Fatalf("service unit is not an object: %T", raw)
+		}
+		byID[u["id"].(string)] = u
+	}
+	if got := byID[unitID]["today_open"]; got != "09:00" {
+		t.Errorf("Poli Umum today_open = %v, want 09:00", got)
+	}
+	if got := byID[unitID]["today_close"]; got != "12:00" {
+		t.Errorf("Poli Umum today_close = %v, want 12:00", got)
+	}
+	if _, present := byID[otherUnitID]["today_open"]; present {
+		t.Errorf("Poli Gigi without a schedule today carries today_open %v", byID[otherUnitID]["today_open"])
+	}
+
+	// Unknown, inactive, and demo ids are all 404 — demo data must never be
+	// reachable as a real facility through the public surface.
+	unknown := uuid.NewString()
+	if status, _ := callPublicFacilityDetail(t, h, "/api/v1/public/facilities/"+unknown); status != http.StatusNotFound {
+		t.Errorf("unknown id: got %d, want 404", status)
+	}
+	inactiveID := seedCatalogFacility(t, pool, "Faskes Nonaktif Detail", "puskesmas", false)
+	if status, _ := callPublicFacilityDetail(t, h, "/api/v1/public/facilities/"+inactiveID); status != http.StatusNotFound {
+		t.Errorf("inactive id: got %d, want 404", status)
+	}
+	demoID := seedCatalogFacilityGeo(t, pool, "Faskes Demo Detail", "puskesmas", true, nil, nil, true)
+	if status, _ := callPublicFacilityDetail(t, h, "/api/v1/public/facilities/"+demoID); status != http.StatusNotFound {
+		t.Errorf("demo id: got %d, want 404", status)
+	}
+
+	// A malformed id is a 400, not a 404: the client sent something that is
+	// not an id at all.
+	if status, _ := callPublicFacilityDetail(t, h, "/api/v1/public/facilities/bukan-uuid"); status != http.StatusBadRequest {
+		t.Errorf("malformed id: got %d, want 400", status)
 	}
 }
