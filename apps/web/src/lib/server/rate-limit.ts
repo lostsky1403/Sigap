@@ -37,6 +37,8 @@ function newInMemoryLimiter(windowMs: number, max: number): RateLimiter {
 
 const loginLimiter = newInMemoryLimiter(WINDOW_MS, MAX_PER_WINDOW);
 const registerLimiter = newInMemoryLimiter(WINDOW_MS, MAX_PER_WINDOW);
+const forgotPasswordLimiter = newInMemoryLimiter(WINDOW_MS, MAX_PER_WINDOW);
+const resetPasswordLimiter = newInMemoryLimiter(WINDOW_MS, MAX_PER_WINDOW);
 
 /** Allowed when the client IP has not saturated the window (per-action bucket). */
 export function allowLogin(ip: string): boolean {
@@ -45,4 +47,19 @@ export function allowLogin(ip: string): boolean {
 
 export function allowRegister(ip: string): boolean {
 	return registerLimiter.allow(`register:${ip}`);
+}
+
+/**
+ * Forgot-password requests: same shape as login/register — the SvelteKit
+ * action calls `auth.api.requestPasswordReset` directly and therefore bypasses
+ * Better Auth's own `/request-password-reset` limiter, so the form path needs
+ * its own per-IP bucket.
+ */
+export function allowForgotPassword(ip: string): boolean {
+	return forgotPasswordLimiter.allow(`forgot-password:${ip}`);
+}
+
+/** Same reasoning as `allowForgotPassword`, for the reset submission. */
+export function allowResetPassword(ip: string): boolean {
+	return resetPasswordLimiter.allow(`reset-password:${ip}`);
 }

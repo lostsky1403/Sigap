@@ -15,7 +15,7 @@
 	import Button from '$lib/ui/Button.svelte';
 	import Icon from '$lib/ui/Icon.svelte';
 	import { RADIUS } from '$lib/design/tokens';
-	import { AlertTriangle, CheckCircle2, Loader2, ServerCrash } from 'lucide-svelte';
+	import { AlertTriangle, CheckCircle2, Eye, EyeOff, Loader2, ServerCrash } from 'lucide-svelte';
 
 	/**
 	 * The citizen auth forms.
@@ -23,7 +23,7 @@
 	 * PRESENTATION ONLY. This component renders markup; it never performs
 	 * authentication. The `+page.server.ts` actions own every decision about
 	 * credentials, and they are frozen: this file must not be where a rule
-	 * about password length or a check for a configured Supabase quietly
+	 * about password length or a check for a configured Better Auth quietly
 	 * appears, because then two places would disagree about what a valid
 	 * request is.
 	 *
@@ -53,7 +53,7 @@
 	 * and narrow rather than a guess. Two signals, both unambiguous:
 	 *
 	 *   - "belum dikonfigurasi" is the 503 path. The action emits it only when
-	 *     Supabase is absent, which is a server configuration state, not
+	 *     Better Auth is unconfigured, which is a server configuration state, not
 	 *     something the person at the keyboard can act on.
 	 *   - "konfirmasi" marks the confirmation-mismatch 400, which belongs to
 	 *     the field rather than the page.
@@ -65,6 +65,13 @@
 	 */
 	export let message: string = '';
 	export let registered: boolean = false;
+	/**
+	 * The login page sets this from `?reset=1` after a successful password
+	 * reset: the password actually changed, so the citizen is told so before
+	 * typing the new one. Same `role="status"` treatment as `registered` —
+	 * an expected outcome, not a problem.
+	 */
+	export let passwordReset: boolean = false;
 	export let submitting: boolean = false;
 	/**
 	 * Whether signing in can succeed at all in this environment, decided by the
@@ -77,6 +84,14 @@
 
 	$: serverMessage = message;
 
+	/**
+	 * Show/hide state for the password fields. Presentation only: the value
+	 * is never changed, only whether it is masked. The inputs render as
+	 * `type="password"` until the citizen asks otherwise, so password managers
+	 * and the frozen field-name tests still see a password input.
+	 */
+	let showPassword = false;
+	let showConfirm = false;
 	/**
 	 * The outage state, described in the citizen's terms rather than the
 	 * operator's. "Autentikasi belum dikonfigurasi." tells someone the
@@ -147,6 +162,22 @@
 		</div>
 	{/if}
 
+	{#if passwordReset}
+		<!-- Same treatment: reaching the login page with ?reset=1 is the
+		     expected end of a successful password reset. -->
+		<div
+			class="sigap-auth__notice sigap-auth__notice--success"
+			style:border-radius={RADIUS.panel}
+			role="status"
+			data-testid="auth-password-reset"
+		>
+			<span class="sigap-auth__notice-icon" aria-hidden="true">
+				<Icon icon={CheckCircle2} size={20} />
+			</span>
+			<p class="sigap-auth__notice-title">Kata sandi berhasil diubah. Silakan masuk.</p>
+		</div>
+	{/if}
+
 	{#if hasBanner}
 		<div
 			class="sigap-auth__notice sigap-auth__notice--error"
@@ -187,13 +218,28 @@
 			required
 			helper={mode === 'register' ? 'Minimal 8 karakter.' : ''}
 		>
-			<Input
-				id="sigap-auth-password"
-				name="password"
-				type="password"
-				autocomplete={mode === 'login' ? 'current-password' : 'new-password'}
-				required
-			/>
+			<div class="sigap-auth__password-field">
+				<Input
+					id="sigap-auth-password"
+					name="password"
+					type={showPassword ? 'text' : 'password'}
+					autocomplete={mode === 'login' ? 'current-password' : 'new-password'}
+					required
+				/>
+				<button
+					type="button"
+					class="sigap-auth__password-toggle"
+					aria-label={showPassword ? 'Sembunyikan sandi' : 'Tampilkan sandi'}
+					aria-pressed={showPassword}
+					on:click={() => (showPassword = !showPassword)}
+				>
+					{#if showPassword}
+						<EyeOff size={18} aria-hidden="true" />
+					{:else}
+						<Eye size={18} aria-hidden="true" />
+					{/if}
+				</button>
+			</div>
 		</Field>
 
 		{#if mode === 'register'}
@@ -204,15 +250,30 @@
 				helper={mismatchMessage ? '' : 'Ketik ulang kata sandi.'}
 				error={mismatchMessage}
 			>
-				<Input
-					id="sigap-auth-confirm"
-					name="confirm"
-					type="password"
-					autocomplete="new-password"
-					describedBy={describedByFor('sigap-auth-confirm', Boolean(mismatchMessage))}
-					invalid={Boolean(mismatchMessage)}
-					required
-				/>
+				<div class="sigap-auth__password-field">
+					<Input
+						id="sigap-auth-confirm"
+						name="confirm"
+						type={showConfirm ? 'text' : 'password'}
+						autocomplete="new-password"
+						describedBy={describedByFor('sigap-auth-confirm', Boolean(mismatchMessage))}
+						invalid={Boolean(mismatchMessage)}
+						required
+					/>
+					<button
+						type="button"
+						class="sigap-auth__password-toggle"
+						aria-label={showConfirm ? 'Sembunyikan sandi' : 'Tampilkan sandi'}
+						aria-pressed={showConfirm}
+						on:click={() => (showConfirm = !showConfirm)}
+					>
+						{#if showConfirm}
+							<EyeOff size={18} aria-hidden="true" />
+						{:else}
+							<Eye size={18} aria-hidden="true" />
+						{/if}
+					</button>
+				</div>
 			</Field>
 		{/if}
 
@@ -273,5 +334,45 @@
 		margin: 4px 0 0;
 		font-size: 13px;
 		color: var(--sigap-muted);
+	}
+
+	/* Show/hide toggle for the password fields. `Input` has no suffix slot,
+	   so the button is positioned over the input's right padding instead.
+	   The toggle is a button, not a link: it changes state, it navigates
+	   nowhere. */
+	.sigap-auth__password-field {
+		position: relative;
+		display: flex;
+		align-items: center;
+	}
+
+	.sigap-auth__password-field :global(.sigap-input) {
+		padding-right: 40px;
+	}
+
+	.sigap-auth__password-toggle {
+		position: absolute;
+		right: 8px;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 32px;
+		height: 32px;
+		padding: 0;
+		border: none;
+		border-radius: var(--sigap-radius-control);
+		background: transparent;
+		color: var(--sigap-muted);
+		cursor: pointer;
+	}
+
+	.sigap-auth__password-toggle:hover {
+		color: var(--sigap-foreground);
+		background: var(--sigap-surface-sunken);
+	}
+
+	.sigap-auth__password-toggle:focus-visible {
+		outline: 2px solid var(--sigap-primary);
+		outline-offset: 2px;
 	}
 </style>

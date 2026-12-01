@@ -19,6 +19,14 @@
 	 */
 	export let title: string;
 	export let description: string = '';
+	/**
+	 * Caveat about the flow, rendered outside the card (below it), not a
+	 * field of the form. Empty by default: a caveat that does not apply must
+	 * not leave an empty block under the card. The register page uses it for
+	 * the "check your inbox" expectation, which only applies when email
+	 * verification is actually enforced.
+	 */
+	export let note: string = '';
 </script>
 
 <div class="sigap-page sigap-page--roomy sigap-auth">
@@ -39,9 +47,9 @@
 		{/if}
 	</section>
 
-	{#if $$slots.note}
+	{#if note}
 		<div class="sigap-auth__note">
-			<slot name="note" />
+			{note}
 		</div>
 	{/if}
 </div>

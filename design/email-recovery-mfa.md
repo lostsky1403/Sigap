@@ -77,6 +77,14 @@ so it cannot be revoked before `exp` — replay is handled by idempotency, not d
    when missing or past `expiresAt`, then spends it (§4) and writes the new password.
 5. Every session of that user is deleted (§4).
 
+The SvelteKit UI now exists for this flow: `/auth/lupa-kata-sandi` requests the
+reset (its action calls `auth.api.requestPasswordReset` with
+`redirectTo: '/auth/atur-ulang-kata-sandi'`), and `/auth/atur-ulang-kata-sandi`
+consumes the token the redirect endpoint hands it as `?token=…`. The page
+withholds its form when mail cannot be delivered in the environment, and the
+action refuses a direct POST in that state, so no one is promised a link that
+cannot arrive.
+
 The SvelteKit register action and the login action are the only callers of
 `auth.api.signUpEmail` / `signInEmail`; nothing in the app calls
 `requestPasswordReset` yet (see §7(5)).
@@ -157,9 +165,25 @@ failure mid-sequence leaves the old password valid with every session signed out
 
 ---
 
-## 5. The local-capture dev path (the only path that works today)
+## 5. The mail sinks: SMTP transport, and the local-capture dev path
 
-`apps/web/src/lib/server/mail.ts` is the single sink for both callbacks.
+`apps/web/src/lib/server/mail.ts` is the single sink for both callbacks, and it
+now has two sinks, chosen by configuration (see `mail.ts` and `.env.example`).
+
+- **SMTP transport (real delivery).** When `SIGAP_SMTP_URL` parses as
+  `smtp(s)://[user:pass@]host[:port]` AND `SIGAP_MAIL_FROM` names a sender
+  address, `sendMail` sends with nodemailer. `smtps://` is implicit TLS
+  (default 465); `smtp://` is STARTTLS (default 587, implicit TLS on 465).
+  Any SMTP server works; the finding-#4 plan recommends Resend's SMTP
+  endpoint (`smtps://resend:<api-key>@smtp.resend.com:465`). No provider
+  account exists yet and no credential is stored in this repository — the
+  operator supplies both variables at runtime. A failed SMTP send is logged
+  loudly (`SEND FAILED …`) and swallowed: the sink never throws (see §3).
+- **Local capture (development only).** With no transport configured, in a
+  `local` environment (`SIGAP_ENV=local`), the message is appended to the
+  capture file below and the actionable URL printed to the console. That file
+  is the local delivery mechanism: a developer opens it, copies the link and
+  completes the flow.
 
 - **Where:** `<repo-root>/.local-preview/mail.log`, append-only. The repo root is found
   by walking up from `process.cwd()` to the nearest ancestor containing
@@ -178,14 +202,14 @@ failure mid-sequence leaves the old password valid with every session signed out
   `[sigap mail] capture failed …` and swallowed. The function returns `Promise<void>`
   and is total by construction.
 
-**Production branch (`SIGAP_SMTP_URL`) — a documented seam, NOT a configured
-transport.** When it is set, `sendMail` emits one `console.error` per process stating
-that no SMTP transport is implemented in this build, logs
-`DROPPED …` for the message, and **returns without writing the link to disk** — a
-deployment that believes it has SMTP must not leave live reset links in a plaintext
-log file. Nothing in this repository sends mail over the network, and no dependency
-that could was added: better-auth ships no SMTP client and this change adds none.
-That is why `SIGAP_SMTP_URL` must not be described anywhere as "configured".
+**No transport, non-local environment — loudly dropped, never captured.**
+When no transport is configured outside a local environment, `sendMail` logs
+`DROPPED …` for the message and **returns without writing the link to disk** —
+a deployment that believes it has SMTP must not leave live reset links in a
+plaintext log file, and must not silently discard them either. `assertMailConfig`
+(§7) refuses to boot such a deployment when verification is enforced or when an
+SMTP URL is set but incomplete, so the misconfiguration is found at startup
+instead of from a user complaint.
 
 ---
 
@@ -231,11 +255,15 @@ That is why `SIGAP_SMTP_URL` must not be described anywhere as "configured".
 
 ## 7. Prerequisites for production (all BLOCKED items)
 
-1. **SMTP transport.** A real sender must be written (provider SDK or a queued worker),
-   wired behind `SIGAP_SMTP_URL`, with a verified `From` domain, SPF/DKIM/DMARC, TLS,
-   bounce/complaint handling and a suppression list. Until then: no verification mail,
-   no reset mail, and the local capture file is the only sink. Also note §5 — an SMTP
-   URL with no transport means *dropped*, not *delivered*.
+1. **SMTP transport — DONE as code, still missing the provider.** The sender
+   is written (nodemailer, behind `SIGAP_SMTP_URL` + `SIGAP_MAIL_FROM`) and
+   `assertMailConfig` refuses to boot a half-configured deployment. What is
+   still missing is everything outside the code: a provider account with
+   credentials, a verified `From` domain with SPF/DKIM/DMARC, TLS, and
+   bounce/complaint handling with a suppression list. Until the provider
+   exists, no verification mail and no reset mail leave a non-local server —
+   the local capture file is the only sink, and the forgot-password page says
+   so instead of promising delivery.
 2. **A migration, before any MFA use.** The `twoFactor()` plugin requires the
    `auth.twoFactor` table and `auth.user.twoFactorEnabled`. **Verified against the local
    dev DB on 2026-11-11:** `auth` contains `account, jwks, session, user, verification`
@@ -259,14 +287,15 @@ That is why `SIGAP_SMTP_URL` must not be described anywhere as "configured".
    set `SIGAP_REQUIRE_EMAIL_VERIFICATION=true` only once (1) is real. Existing accounts
    carry `emailVerified = false`; flipping the switch before delivery exists locks them
    out.
-5. **UI to consume the tokens.** The endpoints are live, but the app has no
-   `/reset-password` or verification-result screen: the reset link lands on better-auth's
-   redirect endpoint with `?token=…`, and nothing in `apps/web/src/routes` posts it to
-   `POST /api/auth/reset-password` yet. Also the **login action ignores the return value
+5. **UI to consume the tokens — DONE for password reset, still open for the
+   rest.** `/auth/lupa-kata-sandi` and `/auth/atur-ulang-kata-sandi` now exist
+   and consume the reset token (§2.2); the login page links to them and
+   confirms a completed reset with `?reset=1`. Still open: there is no
+   verification-result screen, and the **login action ignores the return value
    of `signInEmail`**, so an MFA-enabled user would be redirected to `/` while holding no
    session — the action must branch on `twoFactorRedirect` and send the user to a
-   challenge screen. Neither gap is closed by this change (the login action and the new
-   screens are outside the files this change was scoped to).
+   challenge screen. Neither gap is closed by this change (the login action and the
+   verification screen are outside the files this change was scoped to).
 6. **Shared multi-process deployment.** `rateLimit.storage: "memory"` and the local
    capture file are single-process constructs. A multi-replica deployment needs
    `rateLimit.storage: "database"` (or Redis) before these limits mean anything.
@@ -298,9 +327,11 @@ Two complements, because a transport limit alone cannot stop a slow brute force:
   `lockedUntil` on the `auth.twoFactor` row for 15 minutes and answer
   `ACCOUNT_TEMPORARILY_LOCKED` (429). A successful verification clears both counters.
 - The SvelteKit form path's independent per-IP limiter in
-  `apps/web/src/lib/server/rate-limit.ts` (`allowLogin` / `allowRegister`) closes the last
-  gap: server actions calling `auth.api.*` bypass `auth.handler`, and therefore bypass
-  everything in the table above.
+  `apps/web/src/lib/server/rate-limit.ts` (`allowLogin` / `allowRegister` /
+  `allowForgotPassword` / `allowResetPassword`) closes the last gap: server
+  actions calling `auth.api.*` bypass `auth.handler`, and therefore bypass
+  everything in the table above. The forgot-password and reset actions each
+  get their own 10/min per-IP bucket, matching the login/register shape.
 
 ---
 

@@ -8,7 +8,7 @@
 	 * Presentation only.
 	 *
 	 * The `+page.server.ts` action this page posts to is frozen: it owns every
-	 * credential decision, the 503 when Supabase is unconfigured, the 401 on a
+	 * credential decision, the 503 when Better Auth is unconfigured, the 401 on a
 	 * rejected password, and the 303 to `/` on success. Nothing here may
 	 * pre-empt any of that, so this file does no validation and no fetching. It
 	 * reads the action's own outcome and hands it to AuthForms.
@@ -37,6 +37,13 @@
 	 * statement.
 	 */
 	$: registered = $page.url.searchParams.has('registered');
+
+	/**
+	 * The reset action sends people here with `?reset=1` after a password
+	 * actually changed. Same flag treatment as `registered`: the query is a
+	 * flag, and `?reset` and `?reset=0` are the same statement.
+	 */
+	$: passwordReset = $page.url.searchParams.has('reset');
 </script>
 
 <svelte:head>
@@ -51,6 +58,7 @@
 		mode="login"
 		{message}
 		{registered}
+		{passwordReset}
 		authConfigured={data?.authConfigured}
 		redirectTo={$page.url.searchParams.get('redirectTo')}
 	/>
@@ -58,5 +66,8 @@
 	<div slot="footer">
 		Belum punya akun?
 		<a href="/auth/register">Daftar</a>
+		<br />
+		Lupa kata sandi?
+		<a href="/auth/lupa-kata-sandi">Atur ulang kata sandi</a>
 	</div>
 </AuthPanel>

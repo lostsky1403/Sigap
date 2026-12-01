@@ -146,9 +146,51 @@ try {
 			);
 		}
 
+		// The forgot-password and reset pages withhold their forms the same
+		// way when the auth store is absent: the outage notice, not a form
+		// that can never succeed.
+		for (const p of ['/auth/lupa-kata-sandi', '/auth/atur-ulang-kata-sandi']) {
+			const r = await fetch(webUrl + p);
+			const body = await r.text();
+			check(`GET ${p} -> 200`, r.status === 200, r.status);
+			check(
+				`GET ${p} renders authConfigured=false (unavailable notice)`,
+				body.includes('data-testid="auth-unavailable"'),
+				body.slice(0, 80)
+			);
+		}
+
+		// The login page must offer the way out for a forgotten password.
+		let r = await fetch(webUrl + '/auth/login');
+		let body = await r.text();
+		check('GET /auth/login links to the forgot-password page', body.includes('/auth/lupa-kata-sandi'), body.slice(0, 200));
+		check('GET /auth/login shows "Lupa kata sandi?"', body.includes('Lupa kata sandi?'), body.slice(0, 200));
+
+		// The register page must NOT promise a verification email when
+		// verification is off (the default): no email is ever sent.
+		r = await fetch(webUrl + '/auth/register');
+		body = await r.text();
+		check(
+			'GET /auth/register does NOT promise a verification email when verification is off',
+			!body.includes('periksa email bila verifikasi diaktifkan'),
+			body.slice(0, 200)
+		);
+
+		// The forgot-password and reset actions with a store absent must fail
+		// 503 (service unavailable), never a 500 or an errant 404.
+		r = await post(webUrl, '/auth/lupa-kata-sandi', { email: 'a@b.c' });
+		check('POST /auth/lupa-kata-sandi unconfigured -> 503', r.status === 503, r.status);
+
+		r = await post(webUrl, '/auth/atur-ulang-kata-sandi', {
+			token: 'deadbeefdeadbeefdeadbeef',
+			password: 'valid-password',
+			confirm: 'valid-password'
+		});
+		check('POST /auth/atur-ulang-kata-sandi unconfigured -> 503', r.status === 503, r.status);
+
 		// The login action with a store absent must fail 503 (service
 		// unavailable), never a 500 or an errant 404 (missing action).
-		let r = await post(webUrl, '/auth/login', { email: 'a@b.c', password: 'whatever' });
+		r = await post(webUrl, '/auth/login', { email: 'a@b.c', password: 'whatever' });
 		check('POST /auth/login unconfigured -> 503', r.status === 503, r.status);
 
 		// Logout is store-independent: it must still 303 and land on /.
@@ -167,7 +209,11 @@ try {
 			// Closed localhost port: `databaseConfigured()` is true so the action
 			// body runs, but no real Postgres is reachable — the 400 assertions
 			// below must return before any DB query would be issued.
-			SIGAP_DATABASE_URL: 'postgres://sigap:test@127.0.0.1:59999/sigap'
+			SIGAP_DATABASE_URL: 'postgres://sigap:test@127.0.0.1:59999/sigap',
+			// Non-local with no SMTP transport, so mail cannot be delivered:
+			// the forgot-password page must say so honestly (mail-unavailable),
+			// deterministically, whatever the parent process exported.
+			SIGAP_ENV: 'staging'
 		});
 
 		// Auth is now "configured" (locals.auth truthy), so the page should NOT
@@ -210,6 +256,109 @@ try {
 		body = await r.text();
 		check('POST /auth/register password mismatch -> 400', r.status === 400, r.status);
 		check('register mismatch message present', body.includes('tidak sama'), body.slice(0, 80));
+
+		// Forgot-password page: auth is configured, but mail cannot be
+		// delivered in this environment (non-local, no SMTP transport), so
+		// the form is withheld and the page says so honestly.
+		r = await fetch(webUrl + '/auth/lupa-kata-sandi');
+		body = await r.text();
+		check('GET /auth/lupa-kata-sandi (DB-wired) -> 200', r.status === 200, r.status);
+		check(
+			'GET /auth/lupa-kata-sandi renders mail-unavailable when delivery is impossible',
+			body.includes('data-testid="mail-unavailable"'),
+			body.slice(0, 200)
+		);
+		check(
+			'GET /auth/lupa-kata-sandi withholds the form when delivery is impossible',
+			!body.includes('data-testid="forgot-form"'),
+			body.slice(0, 200)
+		);
+
+		// Empty email: the action validates before the delivery check.
+		r = await post(webUrl, '/auth/lupa-kata-sandi', { email: '' });
+		body = await r.text();
+		check('POST /auth/lupa-kata-sandi empty email -> 400', r.status === 400, r.status);
+		check('forgot empty-email message present', body.includes('Email wajib diisi'), body.slice(0, 80));
+
+		// A real address with no delivery: fail closed with an honest 503,
+		// not a success message for mail that goes nowhere.
+		r = await post(webUrl, '/auth/lupa-kata-sandi', { email: 'user@example.com' });
+		body = await r.text();
+		check('POST /auth/lupa-kata-sandi with no delivery -> 503', r.status === 503, r.status);
+		check('forgot no-delivery message present', body.includes('belum tersedia'), body.slice(0, 80));
+
+		// Reset page without a token: the invalid state, not a form.
+		r = await fetch(webUrl + '/auth/atur-ulang-kata-sandi');
+		body = await r.text();
+		check('GET /auth/atur-ulang-kata-sandi without token -> 200', r.status === 200, r.status);
+		check(
+			'GET /auth/atur-ulang-kata-sandi without token renders reset-invalid',
+			body.includes('data-testid="reset-invalid"'),
+			body.slice(0, 200)
+		);
+		check(
+			'GET /auth/atur-ulang-kata-sandi without token withholds the form',
+			!body.includes('data-testid="reset-form"'),
+			body.slice(0, 200)
+		);
+
+		// With a token (validity is the action's job, not the page's): the form.
+		r = await fetch(webUrl + '/auth/atur-ulang-kata-sandi?token=abc123');
+		body = await r.text();
+		check('GET /auth/atur-ulang-kata-sandi?token=… -> 200', r.status === 200, r.status);
+		check(
+			'GET /auth/atur-ulang-kata-sandi?token=… renders the reset form',
+			body.includes('data-testid="reset-form"'),
+			body.slice(0, 200)
+		);
+
+		// Reset validation ladder — none of these should reach resetPassword.
+		r = await post(webUrl, '/auth/atur-ulang-kata-sandi', {
+			token: '',
+			password: 'valid-password',
+			confirm: 'valid-password'
+		});
+		body = await r.text();
+		check('POST /auth/atur-ulang-kata-sandi empty token -> 400', r.status === 400, r.status);
+		check('reset empty-token message present', body.includes('tidak valid'), body.slice(0, 80));
+
+		r = await post(webUrl, '/auth/atur-ulang-kata-sandi', {
+			token: 'abc123',
+			password: 'short',
+			confirm: 'short'
+		});
+		body = await r.text();
+		check('POST /auth/atur-ulang-kata-sandi short password -> 400', r.status === 400, r.status);
+		check('reset min-length message present', body.includes('minimal 8 karakter'), body.slice(0, 80));
+
+		r = await post(webUrl, '/auth/atur-ulang-kata-sandi', {
+			token: 'abc123',
+			password: 'valid-password',
+			confirm: 'different-password'
+		});
+		body = await r.text();
+		check('POST /auth/atur-ulang-kata-sandi password mismatch -> 400', r.status === 400, r.status);
+		check('reset mismatch message present', body.includes('tidak sama'), body.slice(0, 80));
+
+		// A well-formed reset reaches the token lookup, which fails fast
+		// against the closed-port placeholder DB: 503, not a hang or a 500.
+		r = await post(webUrl, '/auth/atur-ulang-kata-sandi', {
+			token: 'abc123',
+			password: 'valid-password',
+			confirm: 'valid-password'
+		});
+		body = await r.text();
+		check('POST /auth/atur-ulang-kata-sandi with DB unreachable -> 503', r.status === 503, r.status);
+
+		// The register page must NOT promise a verification email when
+		// verification is off, even with auth configured.
+		r = await fetch(webUrl + '/auth/register');
+		body = await r.text();
+		check(
+			'GET /auth/register (DB-wired) does NOT promise a verification email',
+			!body.includes('periksa email bila verifikasi diaktifkan'),
+			body.slice(0, 200)
+		);
 
 		// Logout still 303s (signOut on a sessionless request is swallowed; the
 		// redirect is unconditional).
