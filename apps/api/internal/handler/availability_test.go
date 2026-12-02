@@ -301,16 +301,23 @@ func TestListPublicSchedules_Validation(t *testing.T) {
 	defer cleanup()
 	h := NewCatalogHandler(pool)
 
+	// The "valid date" cases must use a date that is always in the future:
+	// a hardcoded date becomes a past date the day after it is written and
+	// then trips the past-date validation (400) before the lookup under test
+	// (2026-12-01 did exactly that on 2026-12-02). tomorrowSlot is the
+	// existing helper for this in this package.
+	tomorrow, _ := tomorrowSlot()
+
 	cases := []struct {
 		name string
 		url  string
 		want int
 	}{
-		{"bad facility uuid", "/api/v1/public/schedules?facility_id=x&service_unit_id=" + uuid.NewString() + "&date=2026-12-01", http.StatusBadRequest},
-		{"bad unit uuid", "/api/v1/public/schedules?facility_id=" + uuid.NewString() + "&service_unit_id=x&date=2026-12-01", http.StatusBadRequest},
+		{"bad facility uuid", "/api/v1/public/schedules?facility_id=x&service_unit_id=" + uuid.NewString() + "&date=" + tomorrow, http.StatusBadRequest},
+		{"bad unit uuid", "/api/v1/public/schedules?facility_id=" + uuid.NewString() + "&service_unit_id=x&date=" + tomorrow, http.StatusBadRequest},
 		{"bad date", "/api/v1/public/schedules?facility_id=" + uuid.NewString() + "&service_unit_id=" + uuid.NewString() + "&date=01-12-2026", http.StatusBadRequest},
 		{"past date", "/api/v1/public/schedules?facility_id=" + uuid.NewString() + "&service_unit_id=" + uuid.NewString() + "&date=2000-01-01", http.StatusBadRequest},
-		{"unknown facility", "/api/v1/public/schedules?facility_id=" + uuid.NewString() + "&service_unit_id=" + uuid.NewString() + "&date=2026-12-01", http.StatusNotFound},
+		{"unknown facility", "/api/v1/public/schedules?facility_id=" + uuid.NewString() + "&service_unit_id=" + uuid.NewString() + "&date=" + tomorrow, http.StatusNotFound},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
