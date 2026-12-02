@@ -182,6 +182,114 @@ export function getOrganizationOverview(
 	);
 }
 
+/**
+ * The organization create/update bodies, matching `CreateOrganizationRequest`
+ * / `UpdateOrganizationRequest` in admin_users.go field for field.
+ * `is_active` is only ever sent on update; creation always starts active.
+ */
+export interface OrganizationInput {
+	name: string;
+	region: string;
+}
+
+export function createOrganization(
+	input: OrganizationInput,
+	signal?: AbortSignal
+): Promise<ApiResult<AdminOrganization>> {
+	return apiFetch<AdminOrganization>('/api/v1/admin/organizations', {
+		method: 'POST',
+		body: input,
+		signal
+	});
+}
+
+export function updateOrganization(
+	id: string,
+	input: Partial<OrganizationInput> & { is_active?: boolean },
+	signal?: AbortSignal
+): Promise<ApiResult<AdminOrganization>> {
+	return apiFetch<AdminOrganization>(
+		`/api/v1/admin/organizations/${encodeURIComponent(id)}`,
+		{ method: 'PATCH', body: input, signal }
+	);
+}
+
+/* ------------------------------ users / roles ----------------------------- */
+
+/**
+ * One row of the admin user directory from `GET /api/v1/admin/users`.
+ *
+ * `roles` are the user's GLOBAL active roles only. Facility/org-scoped
+ * assignments are a different axis: they are never listed here and the
+ * role editor never touches them (see `updateUserRoles`).
+ * `email` / `display_name` are absent when the account has none on file.
+ */
+export interface AdminUser {
+	id: string;
+	email?: string;
+	display_name?: string;
+	status: 'active' | 'disabled';
+	roles: string[];
+	created_at?: string;
+}
+
+export interface ListUsersOptions {
+	limit?: number;
+	offset?: number;
+	signal?: AbortSignal;
+}
+
+export function listUsers(options: ListUsersOptions = {}): Promise<ApiResult<AdminUser[]>> {
+	return apiFetchList<AdminUser>('/api/v1/admin/users', {
+		query: { limit: options.limit, offset: options.offset },
+		signal: options.signal
+	});
+}
+
+export function getUser(
+	id: string,
+	signal?: AbortSignal
+): Promise<ApiResult<AdminUser>> {
+	return apiFetch<AdminUser>(`/api/v1/admin/users/${encodeURIComponent(id)}`, { signal });
+}
+
+/**
+ * One assignable role from `GET /api/v1/admin/roles`. The list comes from
+ * the API, not from a hard-coded client list: a role the client invents is
+ * a role the server 400s, and a role the server adds stays invisible until
+ * the client is redeployed. There is no create-role endpoint in v1.
+ */
+export interface AdminRole {
+	id: string;
+	name: string;
+	description: string;
+	is_system: boolean;
+}
+
+export function listRoles(signal?: AbortSignal): Promise<ApiResult<AdminRole[]>> {
+	return apiFetchList<AdminRole>('/api/v1/admin/roles', { signal });
+}
+
+/**
+ * Replaces a user's GLOBAL role assignments (`PATCH
+ * /api/v1/admin/users/{id}/roles`). The array is the whole new set: an
+ * empty array revokes every global role. Facility/org-scoped assignments
+ * are untouched by the server. The server refuses (409) a self-revocation
+ * of super_admin and a revocation from the last active super_admin, and
+ * refuses (400) an unknown role name.
+ */
+export function updateUserRoles(
+	id: string,
+	roles: string[],
+	signal?: AbortSignal
+): Promise<ApiResult<AdminUser>> {
+	return apiFetch<AdminUser>(`/api/v1/admin/users/${encodeURIComponent(id)}/roles`, {
+		method: 'PATCH',
+		body: { roles },
+		signal
+	});
+}
+
 /* -------------------------------- queues -------------------------------- */
 
 export interface ListQueueTicketsOptions {

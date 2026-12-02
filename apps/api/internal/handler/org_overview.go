@@ -36,14 +36,14 @@ type organizationResponse struct {
 // an integer aggregate — never a patient record, never a medical record, never
 // PII.
 type organizationOverview struct {
-	ID                string `json:"id"`
-	Name              string `json:"name"`
-	Region            string `json:"region"`
-	IsActive          bool   `json:"is_active"`
-	FacilityCount     int    `json:"facility_count"`
-	ServiceUnitCount  int    `json:"service_unit_count"`
-	ActiveQueueCount  int    `json:"active_queue_count"`
-	AppointmentCount  int    `json:"appointment_count"`
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	Region           string `json:"region"`
+	IsActive         bool   `json:"is_active"`
+	FacilityCount    int    `json:"facility_count"`
+	ServiceUnitCount int    `json:"service_unit_count"`
+	ActiveQueueCount int    `json:"active_queue_count"`
+	AppointmentCount int    `json:"appointment_count"`
 }
 
 // extractOrganizationID parses the organization UUID from paths like
@@ -275,6 +275,10 @@ func (h *AdminHandler) GetOrganizationOverview(w http.ResponseWriter, r *http.Re
 // OrganizationsRouter dispatches organization admin requests by method and path
 // suffix, mirroring FacilitiesRouter. It is runtime-complete and unit-testable
 // without net/http route registration.
+//
+// P-11: POST (create) and PATCH (update) join the two GETs. There is no
+// DELETE: facilities reference organizations ON DELETE RESTRICT, and the
+// repo has a no-DELETE pattern for admin-managed entities.
 func (h *AdminHandler) OrganizationsRouter(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -283,6 +287,18 @@ func (h *AdminHandler) OrganizationsRouter(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		h.GetOrganizationOverview(w, r)
+	case http.MethodPost:
+		if r.URL.Path == "/api/v1/admin/organizations" {
+			h.CreateOrganization(w, r)
+			return
+		}
+		writeError(w, http.StatusMethodNotAllowed, "Metode tidak diizinkan.")
+	case http.MethodPatch:
+		if r.URL.Path != "/api/v1/admin/organizations" {
+			h.UpdateOrganization(w, r)
+			return
+		}
+		writeError(w, http.StatusMethodNotAllowed, "Metode tidak diizinkan.")
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "Metode tidak diizinkan.")
 	}

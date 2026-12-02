@@ -40,3 +40,12 @@ export const GET: RequestHandler = async (event) => {
 	const query = new URL(event.request.url).search;
 	return proxy(event.request, `/api/v1/admin/organizations${query}`, event);
 };
+
+/**
+ * Organization creation (P-11). The body is `{name, region}`; the server
+ * answers 409 on a duplicate name and 403 unless the caller holds
+ * `organization.manage` with unrestricted scope.
+ */
+export const POST: RequestHandler = async (event) => {
+	return proxy(event.request, '/api/v1/admin/organizations', event);
+};

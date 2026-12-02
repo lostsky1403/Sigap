@@ -15,9 +15,13 @@ import {
  * Three claims are pinned here, and each maps to a way the shell can go wrong
  * that is invisible in a screenshot:
  *
- *  1. Exactly six destinations, in the frozen order, with exactly ONE
+ *  1. Exactly seven destinations, in the frozen order, with exactly ONE
  *     `aria-current="page"` at any path. Two current markers is a screen-reader
  *     user being told they are on two pages at once.
+ *
+ *     The seventh destination is `Pengguna` (P-11): user/role management had
+ *     no route at all before P-11, and the contract was extended deliberately
+ *     in that change, together with this test — not by drift.
  *  2. Every rail link carries an accessible NAME. At 1024px the visible label is
  *     hidden by CSS, so an `aria-label` is the only thing distinguishing six
  *     icon-only links. Without it, jsdom cannot catch the regression — the CSS
@@ -31,16 +35,17 @@ beforeEach(() => {
 	document.body.innerHTML = '';
 });
 
-describe('admin navigation: the frozen six destinations', () => {
-	it('declares exactly six destinations in the frozen order', () => {
-		expect(ADMIN_DESTINATIONS).toHaveLength(6);
+describe('admin navigation: the frozen seven destinations', () => {
+	it('declares exactly seven destinations in the frozen order', () => {
+		expect(ADMIN_DESTINATIONS).toHaveLength(7);
 		expect(ADMIN_DESTINATIONS.map((d) => d.label)).toEqual([
 			'Ringkasan',
 			'Antrean',
 			'Janji Temu',
 			'Jadwal',
 			'Fasilitas',
-			'Notifikasi'
+			'Notifikasi',
+			'Pengguna'
 		]);
 		expect(ADMIN_DESTINATIONS.map((d) => d.href)).toEqual([
 			'/admin',
@@ -48,21 +53,24 @@ describe('admin navigation: the frozen six destinations', () => {
 			'/admin/appointments',
 			'/admin/schedules',
 			'/admin/facilities',
-			'/admin/notifications'
+			'/admin/notifications',
+			'/admin/users'
 		]);
 	});
 
-	it('groups the six destinations exactly as the reference labels them', () => {
-		// Two labelled groups, three destinations each. The split is the design's
-		// claim about how an operator works — daily surfaces first, set-up
-		// surfaces second — so an entry landing in the wrong group is a content
-		// defect, not a cosmetic one.
+	it('groups the seven destinations exactly as the reference labels them', () => {
+		// Two labelled groups: three daily surfaces in Operasional, four
+		// set-up surfaces in Konfigurasi (`Pengguna`, P-11, is the fourth).
+		// The split is the design's claim about how an operator works —
+		// daily surfaces first, set-up surfaces second — so an entry landing
+		// in the wrong group is a content defect, not a cosmetic one.
 		expect(ADMIN_GROUPS).toEqual(['Operasional', 'Konfigurasi']);
+		const expectedPerGroup = { Operasional: 3, Konfigurasi: 4 } as const;
 		for (const group of ADMIN_GROUPS) {
 			expect(
 				ADMIN_DESTINATIONS.filter((d) => d.group === group),
 				`${group} must not be empty`
-			).toHaveLength(3);
+			).toHaveLength(expectedPerGroup[group]);
 		}
 		// Every destination belongs to a declared group. A group name that exists
 		// in one list and not the other would drop destinations from the sidebar
@@ -76,7 +84,7 @@ describe('admin navigation: the frozen six destinations', () => {
 
 	it('gives every destination a distinct href and an icon', () => {
 		const hrefs = new Set(ADMIN_DESTINATIONS.map((d) => d.href));
-		expect(hrefs.size, 'two destinations sharing an href would make one unreachable').toBe(6);
+		expect(hrefs.size, 'two destinations sharing an href would make one unreachable').toBe(7);
 		for (const destination of ADMIN_DESTINATIONS) {
 			expect(destination.icon, `${destination.label} needs an icon`).toBeTruthy();
 		}
@@ -111,10 +119,14 @@ describe('isActiveDestination', () => {
 });
 
 describe('AdminSidebar', () => {
-	it('renders exactly seven navigation links', () => {
+	it('renders exactly eight navigation links', () => {
+		// Seven contract destinations plus the hand-authored Organisasi entry,
+		// which lives outside ADMIN_DESTINATIONS (see AdminSidebar). The count
+		// pins the whole rendered nav, so a destination dropped from either
+		// source fails here rather than silently disappearing from the rail.
 		render(AdminSidebar, { path: '/admin' });
 		const nav = screen.getByRole('navigation', { name: 'Menu operasi' });
-		expect(within(nav).getAllByRole('link')).toHaveLength(7);
+		expect(within(nav).getAllByRole('link')).toHaveLength(8);
 	});
 
 	it('marks exactly one destination as the current page', () => {
@@ -134,15 +146,15 @@ describe('AdminSidebar', () => {
 		render(AdminSidebar, { path: '/admin' });
 		const nav = screen.getByRole('navigation', { name: 'Menu operasi' });
 		// At 1024px CSS hides the visible label, so the aria-label is the ONLY
-		// thing left to identify each link. This is the assertion that keeps six
-		// icon-only links from becoming six anonymous links.
+		// thing left to identify each link. This is the assertion that keeps seven
+		// icon-only links from becoming seven anonymous links.
 		for (const destination of ADMIN_DESTINATIONS) {
 			const link = within(nav).getByRole('link', { name: destination.label });
 			expect(link).toBeTruthy();
 		}
 	});
 
-	it('exposes the six destinations as a named navigation landmark', () => {
+	it('exposes the seven destinations as a named navigation landmark', () => {
 		render(AdminSidebar, { path: '/admin' });
 		// A named landmark is what distinguishes this nav from any other on the
 		// page; two unlabelled navs are indistinguishable to assistive tech.

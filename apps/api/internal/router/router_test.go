@@ -57,11 +57,49 @@ func TestMatch(t *testing.T) {
 		{http.MethodPatch, "/api/v1/admin/schedules/550e8400-e29b-41d4-a716-446655440000", true},
 		{http.MethodGet, "/api/v1/admin/appointments", true},
 		{http.MethodPatch, "/api/v1/admin/appointments/550e8400-e29b-41d4-a716-446655440000/status", true},
+		// P-11: the admin user/role directory, the role list, and the
+		// organization create/update routes. P-03 proved the cost of a
+		// route that exists on the mux but not in the Registry (401 from
+		// DenyByDefault), so these are pinned here, with their policies.
+		{http.MethodGet, "/api/v1/admin/users", true},
+		{http.MethodGet, "/api/v1/admin/users/550e8400-e29b-41d4-a716-446655440000", true},
+		{http.MethodPatch, "/api/v1/admin/users/550e8400-e29b-41d4-a716-446655440000/roles", true},
+		{http.MethodGet, "/api/v1/admin/roles", true},
+		{http.MethodPost, "/api/v1/admin/organizations", true},
+		{http.MethodPatch, "/api/v1/admin/organizations/550e8400-e29b-41d4-a716-446655440000", true},
 		{http.MethodGet, "/api/v1/unknown", false},
 	}
 	for _, c := range cases {
 		if _, ok := Match(c.method, c.path); ok != c.want {
 			t.Errorf("Match(%s,%s)=%v want %v", c.method, c.path, ok, c.want)
+		}
+	}
+}
+
+// TestRegistry_P11Policies pins the authorization policy of every P-11
+// route. A route registered with the wrong policy (or none) fails closed
+// the wrong way: either a reader is locked out of the directory, or a
+// role write is reachable with a read key.
+func TestRegistry_P11Policies(t *testing.T) {
+	cases := []struct {
+		method, path, policy string
+	}{
+		{http.MethodGet, "/api/v1/admin/users", "user.read"},
+		{http.MethodGet, "/api/v1/admin/users/550e8400-e29b-41d4-a716-446655440000", "user.read"},
+		{http.MethodPatch, "/api/v1/admin/users/550e8400-e29b-41d4-a716-446655440000/roles", "user.manage"},
+		{http.MethodGet, "/api/v1/admin/roles", "user.read"},
+		{http.MethodPost, "/api/v1/admin/organizations", "organization.manage"},
+		{http.MethodPatch, "/api/v1/admin/organizations/550e8400-e29b-41d4-a716-446655440000", "organization.manage"},
+		{http.MethodGet, "/api/v1/admin/organizations", "organization.read"},
+	}
+	for _, c := range cases {
+		rt, ok := Match(c.method, c.path)
+		if !ok {
+			t.Errorf("Match(%s,%s) not found", c.method, c.path)
+			continue
+		}
+		if rt.RequiredPolicy != c.policy {
+			t.Errorf("Match(%s,%s) policy=%q want %q", c.method, c.path, rt.RequiredPolicy, c.policy)
 		}
 	}
 }

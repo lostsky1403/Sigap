@@ -113,6 +113,11 @@ func registerAdminRoutes(mux *http.ServeMux, adminH *handler.AdminHandler) {
 	mux.HandleFunc("/api/v1/admin/appointments/", enableCORS(adminH.AppointmentsRouter))
 	mux.HandleFunc("/api/v1/admin/organizations", enableCORS(adminH.OrganizationsRouter))
 	mux.HandleFunc("/api/v1/admin/organizations/", enableCORS(adminH.OrganizationsRouter))
+	// P-11: admin user/role directory + assignable role list. Same
+	// one-dispatcher-per-resource arrangement as every sibling above.
+	mux.HandleFunc("/api/v1/admin/users", enableCORS(adminH.UsersRouter))
+	mux.HandleFunc("/api/v1/admin/users/", enableCORS(adminH.UsersRouter))
+	mux.HandleFunc("/api/v1/admin/roles", enableCORS(adminH.RolesRouter))
 	slog.Info("admin routes registered", "paths", []string{
 		"/api/v1/admin/facilities",
 		"/api/v1/admin/facilities/",
@@ -126,6 +131,9 @@ func registerAdminRoutes(mux *http.ServeMux, adminH *handler.AdminHandler) {
 		"/api/v1/admin/appointments/",
 		"/api/v1/admin/organizations",
 		"/api/v1/admin/organizations/",
+		"/api/v1/admin/users",
+		"/api/v1/admin/users/",
+		"/api/v1/admin/roles",
 	})
 }
 

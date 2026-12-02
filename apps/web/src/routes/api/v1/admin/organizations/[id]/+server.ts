@@ -42,3 +42,16 @@ export const GET: RequestHandler = async (event) => {
 		event
 	);
 };
+
+/**
+ * Organization update (P-11). The body carries only the fields to change
+ * (`{name?, region?, is_active?}`); the server answers 404 for an
+ * out-of-scope org and 409 on a duplicate name.
+ */
+export const PATCH: RequestHandler = async (event) => {
+	return proxy(
+		event.request,
+		`/api/v1/admin/organizations/${encodeURIComponent(event.params.id ?? '')}`,
+		event
+	);
+};
