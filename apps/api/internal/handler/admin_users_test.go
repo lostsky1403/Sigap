@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -450,6 +451,67 @@ func TestAdminUsers_UpdateRoles_Guards(t *testing.T) {
 	rec = dispatchP11(h, http.MethodGet, "/api/v1/admin/users/"+deleted, "", admin)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("deleted get status=%d want 404", rec.Code)
+	}
+}
+
+// TestAdminUsers_SelfDenialsWithAudit is the regression test for the
+// UpdateUserRoles audit deadlock: with the audit service wired (as in
+// production), a denial on the actor's OWN account used to hang until
+// the client disconnected. The handler's transaction holds FOR UPDATE
+// on the target row while the audit insert needs an FK share lock on
+// the actor's row; when actor == target those are the same row. The
+// fix rolls the transaction back before logging. Each PATCH runs with
+// a watchdog so a regression fails fast instead of hanging the suite.
+func TestAdminUsers_SelfDenialsWithAudit(t *testing.T) {
+	pool, cleanup := newScopeTestPool(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	adminID, admin := p11SuperAdmin(t, pool, "p11-admin-self-audit")
+	h := p11Handler(pool, true)
+
+	// patchTimed runs the role PATCH in a goroutine: without the fix
+	// the call never returns (deadlock), so fail fast instead of
+	// hanging the suite.
+	patchTimed := func(target, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			done <- dispatchP11(h, http.MethodPatch, "/api/v1/admin/users/"+target+"/roles", body, admin)
+		}()
+		select {
+		case rec := <-done:
+			return rec
+		case <-time.After(10 * time.Second):
+			t.Fatalf("PATCH /admin/users/%s/roles did not return within 10s (audit deadlock?)", target)
+			return nil
+		}
+	}
+
+	// Self-revoke -> 409, promptly, roles unchanged, audit row landed.
+	rec := patchTimed(adminID, `{"roles":["viewer"]}`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("self-revoke status=%d want 409: %s", rec.Code, rec.Body.String())
+	}
+	if got := p11GlobalRoles(t, pool, adminID); !equalStrings(got, []string{"super_admin"}) {
+		t.Fatalf("admin roles after self-revoke=%v want [super_admin]", got)
+	}
+	var denied int
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM audit_events
+		  WHERE action = 'user.roles.update' AND resource_id = $1
+		    AND metadata ->> 'status' = 'denied'`, adminID).Scan(&denied); err != nil {
+		t.Fatalf("count denied audit events: %v", err)
+	}
+	if denied < 1 {
+		t.Fatalf("denied audit events=%d want >= 1", denied)
+	}
+
+	// Unknown role on one's own account -> 400, promptly (same
+	// deadlock class: actor == target, transaction open, audit insert).
+	rec = patchTimed(adminID, `{"roles":["no_such_role"]}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("self unknown-role status=%d want 400: %s", rec.Code, rec.Body.String())
 	}
 }
 

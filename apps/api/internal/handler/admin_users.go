@@ -412,6 +412,22 @@ func (h *AdminHandler) UpdateUserRoles(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// fail ends the request from inside the transaction: it rolls the
+	// transaction back BEFORE writing the response and logging. The
+	// audit insert takes an FK share lock on the actor's app_users row,
+	// which deadlocks against this transaction's FOR UPDATE lock on the
+	// same row whenever the actor is also the target (self-revoke, or
+	// any other denial on one's own account): the handler would wait
+	// for the audit insert while the insert waits for the transaction,
+	// until the client disconnects. Rolling back first releases the
+	// row lock, so the audit insert proceeds. Callers still return
+	// after fail; the deferred rollback is then a harmless no-op.
+	fail := func(code int, msg, logStatus, detail string) {
+		_ = tx.Rollback(ctx)
+		writeError(w, code, msg)
+		h.logUserAccess(r, actor, "user.roles.update", logStatus, detail, id)
+	}
+
 	// Lock the target row first: the guards below (last super_admin, self
 	// revoke) must observe the same state the write then changes.
 	var status string
@@ -420,32 +436,27 @@ func (h *AdminHandler) UpdateUserRoles(w http.ResponseWriter, r *http.Request) {
 		`SELECT status, deleted_at FROM app_users WHERE id = $1 FOR UPDATE`, id,
 	).Scan(&status, &deletedAt); err != nil {
 		if err == pgx.ErrNoRows {
-			writeError(w, http.StatusNotFound, "Pengguna tidak ditemukan.")
-			h.logUserAccess(r, actor, "user.roles.update", "not_found", id, id)
+			fail(http.StatusNotFound, "Pengguna tidak ditemukan.", "not_found", id)
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "Gagal mengubah peran pengguna.")
-		h.logUserAccess(r, actor, "user.roles.update", "error", err.Error(), id)
+		fail(http.StatusInternalServerError, "Gagal mengubah peran pengguna.", "error", err.Error())
 		return
 	}
 	if deletedAt != nil {
-		writeError(w, http.StatusNotFound, "Pengguna tidak ditemukan.")
-		h.logUserAccess(r, actor, "user.roles.update", "not_found", "deleted user", id)
+		fail(http.StatusNotFound, "Pengguna tidak ditemukan.", "not_found", "deleted user")
 		return
 	}
 	// Disabled users keep their roles as they were: role changes on an
 	// account that cannot sign in would be invisible either way, and
 	// enable/disable is a separate follow-up (out of scope for v1).
 	if status == "disabled" {
-		writeError(w, http.StatusConflict, "Pengguna dinonaktifkan; peran tidak dapat diubah.")
-		h.logUserAccess(r, actor, "user.roles.update", "denied", "disabled user", id)
+		fail(http.StatusConflict, "Pengguna dinonaktifkan; peran tidak dapat diubah.", "denied", "disabled user")
 		return
 	}
 
 	currentRows, err := tx.Query(ctx, globalRolesQuery, id)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Gagal mengubah peran pengguna.")
-		h.logUserAccess(r, actor, "user.roles.update", "error", err.Error(), id)
+		fail(http.StatusInternalServerError, "Gagal mengubah peran pengguna.", "error", err.Error())
 		return
 	}
 	current := []string{}
@@ -453,16 +464,14 @@ func (h *AdminHandler) UpdateUserRoles(w http.ResponseWriter, r *http.Request) {
 		var name string
 		if err := currentRows.Scan(&name); err != nil {
 			currentRows.Close()
-			writeError(w, http.StatusInternalServerError, "Gagal mengubah peran pengguna.")
-			h.logUserAccess(r, actor, "user.roles.update", "error", err.Error(), id)
+			fail(http.StatusInternalServerError, "Gagal mengubah peran pengguna.", "error", err.Error())
 			return
 		}
 		current = append(current, name)
 	}
 	currentRows.Close()
 	if err := currentRows.Err(); err != nil {
-		writeError(w, http.StatusInternalServerError, "Gagal mengubah peran pengguna.")
-		h.logUserAccess(r, actor, "user.roles.update", "error", err.Error(), id)
+		fail(http.StatusInternalServerError, "Gagal mengubah peran pengguna.", "error", err.Error())
 		return
 	}
 	currentSet := make(map[string]struct{}, len(current))
@@ -476,8 +485,7 @@ func (h *AdminHandler) UpdateUserRoles(w http.ResponseWriter, r *http.Request) {
 		rows, err := tx.Query(ctx,
 			`SELECT name FROM roles WHERE name = ANY($1)`, desired)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "Gagal mengubah peran pengguna.")
-			h.logUserAccess(r, actor, "user.roles.update", "error", err.Error(), id)
+			fail(http.StatusInternalServerError, "Gagal mengubah peran pengguna.", "error", err.Error())
 			return
 		}
 		known := make(map[string]struct{}, len(desired))
@@ -485,22 +493,19 @@ func (h *AdminHandler) UpdateUserRoles(w http.ResponseWriter, r *http.Request) {
 			var name string
 			if err := rows.Scan(&name); err != nil {
 				rows.Close()
-				writeError(w, http.StatusInternalServerError, "Gagal mengubah peran pengguna.")
-				h.logUserAccess(r, actor, "user.roles.update", "error", err.Error(), id)
+				fail(http.StatusInternalServerError, "Gagal mengubah peran pengguna.", "error", err.Error())
 				return
 			}
 			known[name] = struct{}{}
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
-			writeError(w, http.StatusInternalServerError, "Gagal mengubah peran pengguna.")
-			h.logUserAccess(r, actor, "user.roles.update", "error", err.Error(), id)
+			fail(http.StatusInternalServerError, "Gagal mengubah peran pengguna.", "error", err.Error())
 			return
 		}
 		for _, name := range desired {
 			if _, ok := known[name]; !ok {
-				writeError(w, http.StatusBadRequest, fmt.Sprintf("Peran tidak dikenal: %s.", name))
-				h.logUserAccess(r, actor, "user.roles.update", "error", "unknown role "+name, id)
+				fail(http.StatusBadRequest, fmt.Sprintf("Peran tidak dikenal: %s.", name), "error", "unknown role "+name)
 				return
 			}
 		}
@@ -521,30 +526,26 @@ func (h *AdminHandler) UpdateUserRoles(w http.ResponseWriter, r *http.Request) {
 			   AND ur.deleted_at IS NULL
 			   AND r.name = ANY($2)`, id, desired)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "Gagal mengubah peran pengguna.")
-			h.logUserAccess(r, actor, "user.roles.update", "error", err.Error(), id)
+			fail(http.StatusInternalServerError, "Gagal mengubah peran pengguna.", "error", err.Error())
 			return
 		}
 		for scopedRows.Next() {
 			var name string
 			if err := scopedRows.Scan(&name); err != nil {
 				scopedRows.Close()
-				writeError(w, http.StatusInternalServerError, "Gagal mengubah peran pengguna.")
-				h.logUserAccess(r, actor, "user.roles.update", "error", err.Error(), id)
+				fail(http.StatusInternalServerError, "Gagal mengubah peran pengguna.", "error", err.Error())
 				return
 			}
 			scoped = append(scoped, name)
 		}
 		scopedRows.Close()
 		if err := scopedRows.Err(); err != nil {
-			writeError(w, http.StatusInternalServerError, "Gagal mengubah peran pengguna.")
-			h.logUserAccess(r, actor, "user.roles.update", "error", err.Error(), id)
+			fail(http.StatusInternalServerError, "Gagal mengubah peran pengguna.", "error", err.Error())
 			return
 		}
 		if len(scoped) > 0 {
-			writeError(w, http.StatusConflict,
-				fmt.Sprintf("Peran %s sudah diberikan dalam lingkup fasilitas/organisasi; cabut dulu penugasan tersebut.", strings.Join(scoped, ", ")))
-			h.logUserAccess(r, actor, "user.roles.update", "denied", "scoped role conflict: "+strings.Join(scoped, ","), id)
+			fail(http.StatusConflict,
+				fmt.Sprintf("Peran %s sudah diberikan dalam lingkup fasilitas/organisasi; cabut dulu penugasan tersebut.", strings.Join(scoped, ", ")), "denied", "scoped role conflict: "+strings.Join(scoped, ","))
 			return
 		}
 	}
@@ -555,8 +556,7 @@ func (h *AdminHandler) UpdateUserRoles(w http.ResponseWriter, r *http.Request) {
 	_, wantsSuper := desiredSet["super_admin"]
 	if hasSuperNow && !wantsSuper {
 		if actor.AppUserID != "" && actor.AppUserID == id {
-			writeError(w, http.StatusConflict, "Anda tidak dapat mencabut peran super_admin dari diri sendiri.")
-			h.logUserAccess(r, actor, "user.roles.update", "denied", "self super_admin revoke", id)
+			fail(http.StatusConflict, "Anda tidak dapat mencabut peran super_admin dari diri sendiri.", "denied", "self super_admin revoke")
 			return
 		}
 		var holders int
@@ -570,13 +570,11 @@ func (h *AdminHandler) UpdateUserRoles(w http.ResponseWriter, r *http.Request) {
 			   AND ur.status = 'active'
 			   AND ur.deleted_at IS NULL`,
 		).Scan(&holders); err != nil {
-			writeError(w, http.StatusInternalServerError, "Gagal mengubah peran pengguna.")
-			h.logUserAccess(r, actor, "user.roles.update", "error", err.Error(), id)
+			fail(http.StatusInternalServerError, "Gagal mengubah peran pengguna.", "error", err.Error())
 			return
 		}
 		if holders <= 1 {
-			writeError(w, http.StatusConflict, "Tidak dapat mencabut peran super_admin dari super_admin aktif terakhir.")
-			h.logUserAccess(r, actor, "user.roles.update", "denied", "last super_admin revoke", id)
+			fail(http.StatusConflict, "Tidak dapat mencabut peran super_admin dari super_admin aktif terakhir.", "denied", "last super_admin revoke")
 			return
 		}
 	}
@@ -600,8 +598,7 @@ func (h *AdminHandler) UpdateUserRoles(w http.ResponseWriter, r *http.Request) {
 			   AND user_roles.organization_id IS NULL
 			   AND user_roles.status = 'active'
 			   AND user_roles.deleted_at IS NULL`, id, name); err != nil {
-			writeError(w, http.StatusInternalServerError, "Gagal mengubah peran pengguna.")
-			h.logUserAccess(r, actor, "user.roles.update", "error", err.Error(), id)
+			fail(http.StatusInternalServerError, "Gagal mengubah peran pengguna.", "error", err.Error())
 			return
 		}
 	}
@@ -615,15 +612,13 @@ func (h *AdminHandler) UpdateUserRoles(w http.ResponseWriter, r *http.Request) {
 			 ON CONFLICT (user_id, role_id) DO UPDATE
 			   SET status = 'active', deleted_at = NULL,
 			       facility_id = NULL, organization_id = NULL`, id, name); err != nil {
-			writeError(w, http.StatusInternalServerError, "Gagal mengubah peran pengguna.")
-			h.logUserAccess(r, actor, "user.roles.update", "error", err.Error(), id)
+			fail(http.StatusInternalServerError, "Gagal mengubah peran pengguna.", "error", err.Error())
 			return
 		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		writeError(w, http.StatusInternalServerError, "Gagal mengubah peran pengguna.")
-		h.logUserAccess(r, actor, "user.roles.update", "error", err.Error(), id)
+		fail(http.StatusInternalServerError, "Gagal mengubah peran pengguna.", "error", err.Error())
 		return
 	}
 
