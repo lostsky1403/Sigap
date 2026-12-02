@@ -279,9 +279,9 @@ whether a variable is live.
 |---|---|---|---|
 | `SIGAP_ENV` | environment marker; drives all fail-fast guards | **NOT `local`** (recommend exactly `production`). The guard matches `local` CASE-INSENSITIVELY, so `Local`/`LOCAL` also count as local. | `cmd/server/main.go:146`, `internal/config/envguard.go:70,106` |
 | `SIGAP_AUTH_MODE` | auth strategy | `jwt` (never `dev`) | `cmd/server/main.go:147`, `internal/auth/config.go:56` |
-| `SIGAP_AUTH_ISSUER` | OIDC issuer (jwt mode) | set | `internal/auth/config.go:63` |
-| `SIGAP_AUTH_AUDIENCE` | OIDC audience (jwt mode) | set | `internal/auth/config.go:64` |
-| `SIGAP_AUTH_JWKS_URL` | JWKS endpoint (jwt mode) | set | `internal/auth/config.go:65` |
+| `SIGAP_AUTH_ISSUER` | OIDC issuer (jwt mode) | set; **identical value in the web and api environments** (both sides read the same variable names — a mismatch makes every token fail verification on one side) | `internal/auth/config.go:63` |
+| `SIGAP_AUTH_AUDIENCE` | OIDC audience (jwt mode) | set; **identical value in the web and api environments** | `internal/auth/config.go:64` |
+| `SIGAP_AUTH_JWKS_URL` | JWKS endpoint (jwt mode) | **the deployment's own Better Auth JWKS endpoint: `<public baseURL>/api/auth/jwks`** (production: `https://sigap.chaerul.tech/api/auth/jwks`). **Never** a retired IdP: the old Supabase JWKS host no longer resolves, so every token failed verification and all admin routes 403'd (found 2 Dec 2026). Verify it answers before deploy: `curl -fsS "$SIGAP_AUTH_JWKS_URL"` must return a JWKS document. | `internal/auth/config.go:65` |
 | `SIGAP_DATABASE_URL` | server DB connection | set | `cmd/server/main.go:200` |
 | `SIGAP_ENGINE_ADDR` | gRPC engine target | `rust-engine:50051` | `cmd/server/main.go:170` |
 | `SIGAP_API_PORT` | API listen port | `8080` | `cmd/server/main.go:159` |
@@ -1197,6 +1197,7 @@ Neither option is authorized or executed. Both remain blocked on the **rollback 
 - a required environment variable (§5.1–5.2) is missing;
 - `SIGAP_ENV` unset/empty, or `local` in the target environment (any case-variant — the guard matches `local` case-insensitively); the production overlay itself refuses unset/empty;
 - `SIGAP_AUTH_MODE` is missing, `dev`, `disabled`, or any unknown value (canonical modes from `apps/api/internal/auth/config.go`: `dev`, `jwt`, `disabled`; production requires `jwt`. `disabled` boots but makes every admin route 403 — a dead deployment, indistinguishable from a broken one);
+- `SIGAP_AUTH_JWKS_URL` does not point at the deployment's own Better Auth JWKS endpoint (`<public baseURL>/api/auth/jwks`) — e.g. it still points at a retired IdP. A dead JWKS host makes every token fail verification, so all admin routes 403 (found 2 Dec 2026 when the old Supabase JWKS host stopped resolving). Verify with `curl -fsS "$SIGAP_AUTH_JWKS_URL"` before deploy;
 - `SIGAP_DEV_IDENTITY` is enabled, or `SIGAP_LOCAL_RBAC_TEST_IDENTITY` / `SIGAP_LOCAL_E2E_ACTOR` is set;
 - the local identity selector is active (`SIGAP_ENV=local` + a subject);
 - `make db-seed` would **not** refuse (the demo-seed guard is bypassed);
@@ -1272,7 +1273,7 @@ record the result in `docs/operations/RELEASE_CHECKLIST.md`.
 |---|---|---|---|
 | O1 | Production `SIGAP_DEV_IDENTITY` | Inspect the deployed API/web environment | unset or `false` |
 | O2 | Production `SIGAP_ENV` | Inspect the deployed environment | not `local` |
-| O3 | `SIGAP_AUTH_MODE` | Inspect the deployed API environment | `jwt` |
+| O3 | `SIGAP_AUTH_MODE` + JWKS endpoint | Inspect the deployed API environment; `curl -fsS "$SIGAP_AUTH_JWKS_URL"` | `jwt`, and `SIGAP_AUTH_JWKS_URL` is the deployment's own Better Auth endpoint (`<public baseURL>/api/auth/jwks`); the curl returns a JWKS document |
 | O4 | Supabase public vars present | Inspect the deployed web environment | `PUBLIC_SUPABASE_URL`, `PUBLIC_SUPABASE_ANON_KEY` set; no service-role key |
 | O5 | `SIGAP_API_INTERNAL` | Inspect the deployed web environment | resolves to the API |
 | O6 | Local identity path inactive | Confirm no `SIGAP_LOCAL_E2E_ACTOR` / `SIGAP_LOCAL_RBAC_TEST_IDENTITY` | both unset |

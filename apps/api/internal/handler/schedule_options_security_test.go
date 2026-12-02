@@ -474,7 +474,15 @@ func TestScheduleOptions_S7_GlobalScopeWithoutManageGrantsNoOption(t *testing.T)
 	}
 	// Promote the seeded role to super_admin so the assignment is genuinely
 	// global. seedUserRoles creates a synthetic uniquely-named role, so the
-	// rename is safe and scoped to this test's own row.
+	// rename is safe and scoped to this test's own row — but migration 0017
+	// pre-seeds a 'super_admin' row in a fresh database, so move that row
+	// aside first (it has no user in this isolated test database) or the
+	// rename violates roles_name_key.
+	if _, err := pool.Exec(ctx,
+		`UPDATE roles SET name = 'super_admin_migration_seed'
+		 WHERE name = 'super_admin'`); err != nil {
+		t.Fatalf("move aside migration-seeded super_admin: %v", err)
+	}
 	if _, err := pool.Exec(ctx,
 		`UPDATE roles SET name = 'super_admin'
 		 WHERE id = (SELECT role_id FROM user_roles
