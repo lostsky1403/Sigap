@@ -2,6 +2,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 import Status from '../../routes/patient/status/+page.svelte';
 import {
+	isTerminalPatientStatus,
 	visitProgressFrom,
 	visitOutcomeLabel,
 	visitGuidance,
@@ -168,6 +169,40 @@ describe('visitGuidance distinguishes the state arms', () => {
 	});
 });
 
+describe('isTerminalPatientStatus', () => {
+	/**
+	 * The poll-stop rule for P-10. Any one of the three sources ending the
+	 * visit is enough — the ticket can be cancelled without the appointment
+	 * row being updated — but a visit that can still move must keep
+	 * refreshing, including a skipped ticket (re-queueable) and any status
+	 * the frontend does not recognise yet.
+	 */
+	const BASE = {
+		found_by: 'checkin_code' as const,
+		facility_name: 'Puskesmas Sukajaya',
+		appointment_status: 'scheduled' as const,
+		checkin_status: 'not_checked_in'
+	};
+
+	it.each([
+		['scheduled + not checked in', { ...BASE }, false],
+		['queued + waiting', { ...BASE, appointment_status: 'queued' as const, checkin_status: 'in_queue', queue_status: 'waiting' as const }, false],
+		['queued + called', { ...BASE, appointment_status: 'queued' as const, checkin_status: 'in_queue', queue_status: 'called' as const }, false],
+		['queued + skipped', { ...BASE, appointment_status: 'queued' as const, checkin_status: 'in_queue', queue_status: 'skipped' as const }, false],
+		['appointment completed', { ...BASE, appointment_status: 'completed' as const, checkin_status: 'selesai' }, true],
+		['appointment cancelled', { ...BASE, appointment_status: 'cancelled' as const, checkin_status: 'dibatalkan' }, true],
+		['appointment no-show', { ...BASE, appointment_status: 'no_show' as const, checkin_status: 'tidak_hadir' }, true],
+		['ticket completed, appointment still queued', { ...BASE, appointment_status: 'queued' as const, checkin_status: 'in_queue', queue_status: 'completed' as const }, true],
+		['ticket cancelled, appointment still queued', { ...BASE, appointment_status: 'queued' as const, checkin_status: 'in_queue', queue_status: 'cancelled' as const }, true]
+	])('%s -> terminal=%s', (_name, status, terminal) => {
+		expect(isTerminalPatientStatus(status)).toBe(terminal);
+	});
+
+	it('does not treat an unrecognised status as terminal', () => {
+		expect(isTerminalPatientStatus({ ...BASE, checkin_status: 'some_future_status' })).toBe(false);
+	});
+});
+
 describe('/patient/status', () => {
 	const FOUND = {
 		found_by: 'checkin_code' as const,
@@ -243,7 +278,7 @@ describe('/patient/status', () => {
 		await waitFor(() => expect(document.body.textContent).toContain('A-012'));
 	});
 
-	it('fabricates no timestamp, history, or realtime claim', async () => {
+	it('claims no realtime feed, history, or wait duration', async () => {
 		await lookupWith(() => jsonResponse({ success: true, data: FOUND }));
 		await waitFor(() => expect(document.querySelector('[data-testid="visit-steps"]')).toBeTruthy());
 
@@ -252,6 +287,11 @@ describe('/patient/status', () => {
 			The load-bearing assertion. The backend returns ONE status, not a
 		 * history, so any of these words would mean the page invented
 		 * something about someone's medical visit.
+		 *
+		 * 'otomatis' and 'auto-refresh' are NOT on this list anymore: P-10
+		 * made auto-refresh real (a 30-second poll of the same endpoint),
+		 * so the stamp honestly says "diperbarui otomatis tiap 30 detik".
+		 * What stays forbidden is the realtime claim — polling is not live.
 		 */
 		for (const forbidden of [
 			'realtime',
@@ -262,8 +302,6 @@ describe('/patient/status', () => {
 			'history',
 			'durasi',
 			'menunggu sejak',
-			'otomatis',
-			'auto-refresh',
 			'terus diperbarui'
 		]) {
 			expect(text, `must not claim ${forbidden}`).not.toContain(forbidden);
@@ -483,6 +521,203 @@ describe('/patient/status', () => {
 			await waitFor(() => expect(calls.some((c) => c.url.includes('/appointments/cancel'))).toBe(true));
 			const cancelCall = calls.find((c) => c.url.includes('/appointments/cancel'));
 			expect(cancelCall?.body).toEqual({ checkin_code: 'AB12CD' });
+		});
+	});
+
+	describe('auto-refresh after a successful lookup (P-10)', () => {
+		/**
+		 * Fake timers throughout: the 30-second poll and the 10-second stamp
+		 * tick are both real intervals, and only fake timers make them
+		 * deterministic. testing-library's waitFor cannot run under fake
+		 * timers, so these tests flush with advanceTimersByTimeAsync(0)
+		 * instead — one flush drains the fetch promise and Svelte's render
+		 * tick.
+		 */
+		beforeEach(() => {
+			vi.useFakeTimers();
+		});
+
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		async function lookupFound(handler: () => Response | Promise<Response>) {
+			const calls = mockApi(handler);
+			const rendered = render(Status);
+			await vi.advanceTimersByTimeAsync(0);
+			await fireEvent.input(field('Kode check-in'), { target: { value: 'AB12CD' } });
+			await fireEvent.click(screen.getByRole('button', { name: /Cek Status/ }));
+			await vi.advanceTimersByTimeAsync(0);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(document.querySelector('[data-testid="visit-steps"]')).toBeTruthy();
+			expect(calls).toHaveLength(1);
+			return { calls, ...rendered };
+		}
+
+		function stamp(): string {
+			return document.querySelector('[data-testid="status-updated"]')?.textContent ?? '';
+		}
+
+		it('polls the same code every 30 seconds after a successful lookup', async () => {
+			const { calls } = await lookupFound(() =>
+				jsonResponse({ success: true, data: FOUND })
+			);
+
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(calls).toHaveLength(2);
+			expect(calls[1].url).toContain('code=AB12CD');
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(calls).toHaveLength(3);
+		});
+
+		it('shows a last-updated stamp that names the 30-second poll honestly', async () => {
+			await lookupFound(() => jsonResponse({ success: true, data: FOUND }));
+
+			expect(stamp()).toContain('Terakhir diperbarui');
+			expect(stamp()).toContain('Baru saja');
+			// Honest about the mechanism (polling) and silent about the
+			// one it is not (a live push feed).
+			expect(stamp()).toContain('diperbarui otomatis tiap 30 detik');
+			expect(stamp().toLowerCase()).not.toContain('live');
+			expect(stamp().toLowerCase()).not.toContain('real-time');
+		});
+
+		it('moves the stamp as the clock advances', async () => {
+			// The refresh fails after the first lookup, so the stamp ages
+			// instead of being reset by a successful poll every 30 seconds.
+			let n = 0;
+			await lookupFound(() => {
+				n += 1;
+				return n === 1
+					? jsonResponse({ success: true, data: FOUND })
+					: jsonResponse({ success: false, error: 'Gagal.' }, 500);
+			});
+
+			expect(stamp()).toContain('Baru saja');
+			await vi.advanceTimersByTimeAsync(65_000);
+			expect(stamp()).toContain('1 menit lalu');
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(stamp()).toContain('2 menit lalu');
+		});
+
+		it('does not start polling for a terminal visit', async () => {
+			const { calls } = await lookupFound(() =>
+				jsonResponse({
+					success: true,
+					data: { ...FOUND, appointment_status: 'completed', checkin_status: 'selesai' }
+				})
+			);
+
+			// The stamp is still shown — it names when the final data was
+			// fetched — but without the auto-update half: there is nothing
+			// left to refresh, and no manual refresh button either.
+			expect(stamp()).toContain('Terakhir diperbarui');
+			expect(stamp()).not.toContain('diperbarui otomatis');
+			expect(screen.queryByRole('button', { name: /Perbarui sekarang/ })).toBeNull();
+
+			await vi.advanceTimersByTimeAsync(90_000);
+			expect(calls).toHaveLength(1);
+		});
+
+		it('stops polling when a refresh finds a terminal visit', async () => {
+			let n = 0;
+			const { calls } = await lookupFound(() => {
+				n += 1;
+				return n === 1
+					? jsonResponse({ success: true, data: FOUND })
+					: jsonResponse({
+							success: true,
+							data: { ...FOUND, appointment_status: 'completed', checkin_status: 'selesai' }
+						});
+			});
+
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(calls).toHaveLength(2);
+			await vi.advanceTimersByTimeAsync(90_000);
+			expect(calls).toHaveLength(2);
+		});
+
+		it('manual refresh re-fetches immediately and resets the stamp', async () => {
+			// The first lookup succeeds; the polls fail, so the stamp ages;
+			// the manual refresh succeeds again, so the stamp resets.
+			let n = 0;
+			let succeed = false;
+			const { calls } = await lookupFound(() => {
+				n += 1;
+				if (n === 1) return jsonResponse({ success: true, data: FOUND });
+				return succeed
+					? jsonResponse({ success: true, data: FOUND })
+					: jsonResponse({ success: false, error: 'Gagal.' }, 500);
+			});
+
+			await vi.advanceTimersByTimeAsync(65_000);
+			expect(stamp()).toContain('1 menit lalu');
+			const before = calls.length;
+			expect(before).toBeGreaterThanOrEqual(3); // initial + 2 failed polls
+
+			succeed = true;
+			await fireEvent.click(screen.getByRole('button', { name: /Perbarui sekarang/ }));
+			await vi.advanceTimersByTimeAsync(0);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(calls).toHaveLength(before + 1);
+			expect(stamp()).toContain('Baru saja');
+		});
+
+		it('a failed refresh keeps the last good result and its stamp', async () => {
+			let n = 0;
+			const { calls } = await lookupFound(() => {
+				n += 1;
+				return n === 1
+					? jsonResponse({ success: true, data: FOUND })
+					: jsonResponse({ success: false, error: 'Gagal.' }, 500);
+			});
+
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(calls).toHaveLength(2);
+			// The receipt stays; no error banner replaces it for one failed poll.
+			expect(document.querySelector('[data-testid="visit-steps"]')).toBeTruthy();
+			expect(document.querySelector('[data-testid="status-error"]')).toBeNull();
+			expect(document.body.textContent).toContain('Puskesmas Sukajaya');
+			// And polling retries on the next tick instead of giving up.
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(calls).toHaveLength(3);
+		});
+
+		it('a refresh that finds the code gone shows not-found and stops', async () => {
+			let n = 0;
+			const { calls } = await lookupFound(() => {
+				n += 1;
+				return n === 1
+					? jsonResponse({ success: true, data: FOUND })
+					: jsonResponse({ success: false, error: 'Kode tidak ditemukan.' }, 404);
+			});
+
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(calls).toHaveLength(2);
+			expect(document.querySelector('[data-testid="status-not-found"]')).toBeTruthy();
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(calls).toHaveLength(2);
+		});
+
+		it('reset stops polling', async () => {
+			const { calls } = await lookupFound(() =>
+				jsonResponse({ success: true, data: FOUND })
+			);
+
+			await fireEvent.click(screen.getByRole('button', { name: /Cek kode lain/ }));
+			await vi.advanceTimersByTimeAsync(0);
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(calls).toHaveLength(1);
+		});
+
+		it('stops polling when the component is destroyed', async () => {
+			const { calls, unmount } = await lookupFound(() =>
+				jsonResponse({ success: true, data: FOUND })
+			);
+
+			unmount();
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(calls).toHaveLength(1);
 		});
 	});
 });

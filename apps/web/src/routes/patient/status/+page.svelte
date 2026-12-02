@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount, tick } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import VisitProgress from '$lib/citizen/VisitProgress.svelte';
 	import Field from '$lib/ui/Field.svelte';
 	import Input from '$lib/ui/Input.svelte';
@@ -11,10 +11,14 @@
 	import Icon from '$lib/ui/Icon.svelte';
 	import { lookupPatientStatus } from '$lib/api/endpoints/public';
 	import { cancelAppointmentByCode } from '$lib/api/endpoints/citizen';
+	import type { ApiResult } from '$lib/api/client';
 	import { isAbort } from '$lib/api/errors';
 	import type { PatientStatus } from '$lib/api/types/api';
+	import { createPolling, DEFAULT_POLL_INTERVAL_MS } from '$lib/domain/polling';
+	import { formatRelativeTime } from '$lib/domain/format';
 	import {
 		GENERIC_UNAVAILABLE,
+		isTerminalPatientStatus,
 		normalizeLookupCode,
 		validateLookupCode,
 		visitGuidance,
@@ -30,10 +34,18 @@
 	 * therefore never offers one — copy that invited a ticket number would send
 	 * the citizen to a lookup that cannot succeed.
 	 *
-	 * What this page deliberately does NOT have: a timeline, timestamps, a
-	 * wait history, or anything that updates itself. `PatientStatusLookup`
-	 * returns one status, not a history, and presenting more would mean
-	 * inventing it. The result is explicitly the CURRENT state.
+	 * What this page deliberately does NOT have: a timeline, a wait history,
+	 * or per-step durations. `PatientStatusLookup` returns one status, not a
+	 * history, and presenting more would mean inventing it. The result is
+	 * explicitly the CURRENT state.
+	 *
+	 * What it DOES have since P-10 is auto-refresh: after a successful lookup
+	 * of a visit that can still move, the same code-only endpoint is polled
+	 * every 30 seconds (the admin queue board's interval and helper) and the
+	 * stamp under the receipt names the last successful fetch. Polling, not
+	 * a push feed — the copy says so, and the stamp never claims to be
+	 * real-time. Polling stops on a terminal visit, and the timer and the
+	 * visibility listener are torn down when the page is left.
 	 */
 
 	type ResultState =
@@ -61,6 +73,94 @@
 	let otherErrorMessage = '';
 	let fieldError = '';
 	let attempted = false;
+
+	/**
+	 * When the currently displayed result was last fetched successfully.
+	 * Null until the first success, and advanced ONLY by a successful fetch —
+	 * a failed refresh must not move the stamp, or the stamp would claim the
+	 * data is fresh when it is not (the same rule the admin queue board
+	 * follows in queueBoard.ts).
+	 */
+	let lastUpdatedAt: Date | null = null;
+	/**
+	 * The clock the relative stamp reads. Advanced on a 10-second tick so
+	 * "Baru saja" becomes "1 menit lalu" within seconds of the boundary
+	 * without re-rendering every second. The label itself is minute-granular
+	 * past 45 seconds (see formatRelativeTime), so a ticking second hand
+	 * would only add noise — including to the aria-live result region this
+	 * stamp sits in.
+	 */
+	let now = new Date();
+	let clockTimer: ReturnType<typeof setInterval> | undefined;
+	/** In-flight guard for the manual "Perbarui sekarang" button. */
+	let refreshing = false;
+
+	/**
+	 * Auto-refresh for a resolved visit (P-10).
+	 *
+	 * Polling, not SSE, and deliberately so: this lookup is anonymous (a
+	 * bearer code, no session), so there is no subscriber registry to push
+	 * to, and the one SSE channel that exists is the admin-scoped bed feed.
+	 * Polling reuses `createPolling` — the same helper, overlap guard,
+	 * hidden-tab pause, and 30-second interval as the admin queue board —
+	 * against the same code-only endpoint the manual lookup uses.
+	 *
+	 * The controller owns the timer; the page owns when it runs. It starts
+	 * only after a successful manual lookup of a visit that can still move,
+	 * and stops on every exit from that state: a terminal result, a
+	 * not-found refresh, a cancel, a reset, a new lookup, or destroy.
+	 */
+	const statusPolling = createPolling<ApiResult<PatientStatus>>({
+		fetch: (signal) => lookupPatientStatus(resolvedCode, signal),
+		onData: (outcome) => {
+			// A refresh that lands after the page left 'found' (a reset or a
+			// new lookup racing it) must not resurrect a stale result.
+			if (state !== 'found') return;
+			if (!outcome.ok) {
+				if (isAbort(outcome.error)) return;
+				if (outcome.error.kind === 'not_found') {
+					// The code no longer resolves — cancelled elsewhere or
+					// expired. That IS the not-found state, and there is
+					// nothing left to watch.
+					status = null;
+					state = 'not-found';
+					statusPolling.stop();
+					return;
+				}
+				// Rate-limited, network, or 5xx: keep the last good result
+				// and its stamp, and let the next tick retry. Blanking the
+				// receipt for one failed poll would destroy the thing the
+				// citizen is watching in order to display a tidier error.
+				return;
+			}
+			status = outcome.data;
+			lastUpdatedAt = new Date();
+			if (isTerminalPatientStatus(outcome.data)) statusPolling.stop();
+		},
+		intervalMs: DEFAULT_POLL_INTERVAL_MS
+	});
+
+	/** The stamp text, or '' before the first successful fetch. */
+	$: updatedLabel = formatRelativeTime(lastUpdatedAt, now);
+	/**
+	 * True while the displayed visit can still move. The "diperbarui
+	 * otomatis" half of the stamp and the manual refresh button render
+	 * only then; a terminal visit shows the stamp alone, because its data
+	 * is final and there is nothing left to refresh.
+	 */
+	$: pollingActive =
+		state === 'found' && status !== null && !isTerminalPatientStatus(status);
+
+	/** The manual refresh. Same fetch, same overlap guard as a poll tick. */
+	async function refreshNow() {
+		if (refreshing) return;
+		refreshing = true;
+		try {
+			await statusPolling.refresh();
+		} finally {
+			refreshing = false;
+		}
+	}
 
 	/**
 	 * Cancel-a-scheduled-appointment state, orthogonal to the lookup result.
@@ -123,6 +223,10 @@
 	 * parameter intact.
 	 */
 	onMount(() => {
+		clockTimer = setInterval(() => {
+			now = new Date();
+		}, 10_000);
+
 		const params = new URLSearchParams(window.location.search);
 		const handedOver = params.get('code');
 		if (!handedOver) return;
@@ -135,6 +239,14 @@
 			'',
 			`${window.location.pathname}${rest ? `?${rest}` : ''}${window.location.hash}`
 		);
+	});
+
+	onDestroy(() => {
+		// Required, not optional: createPolling deliberately does not tear
+		// itself down, and without this the timer and the visibilitychange
+		// listener outlive the page — polling a code the citizen has left.
+		statusPolling.stop();
+		if (clockTimer) clearInterval(clockTimer);
 	});
 
 	async function lookup() {
@@ -150,6 +262,10 @@
 		}
 		if (state === 'loading') return;
 
+		// A new lookup replaces whatever was being watched: stop the old
+		// poll before the state flips, so an in-flight refresh for the old
+		// code cannot land on the new result.
+		statusPolling.stop();
 		state = 'loading';
 		status = null;
 		rateLimitMessage = '';
@@ -161,6 +277,10 @@
 			status = outcome.data;
 			resolvedCode = normalizeLookupCode(code);
 			state = 'found';
+			lastUpdatedAt = new Date();
+			// A visit that can still move keeps refreshing; a terminal one
+			// is final and has nothing left to watch.
+			if (!isTerminalPatientStatus(outcome.data)) statusPolling.start();
 			return;
 		}
 		// An abort is a navigation, not a result. Leaving the state as it was
@@ -193,9 +313,11 @@
 	}
 
 	function reset() {
+		statusPolling.stop();
 		state = 'idle';
 		status = null;
 		resolvedCode = '';
+		lastUpdatedAt = null;
 		rateLimitMessage = '';
 		otherErrorMessage = '';
 		fieldError = '';
@@ -240,6 +362,7 @@
 
 		if (outcome.ok) {
 			state = 'cancelled';
+			statusPolling.stop();
 			cancelOpen = false;
 			cancelling = false;
 			return;
@@ -254,6 +377,7 @@
 		if (outcome.error.kind === 'not_found') {
 			state = 'not-found';
 			status = null;
+			statusPolling.stop();
 			cancelOpen = false;
 			cancelling = false;
 			return;
@@ -269,6 +393,7 @@
 		// 429 / network / 5xx / unknown: unavailable, never "not found".
 		otherErrorMessage = GENERIC_UNAVAILABLE;
 		state = 'error';
+		statusPolling.stop();
 		cancelOpen = false;
 		cancelling = false;
 	}
@@ -362,6 +487,29 @@
 							? 'kode check-in'
 							: 'nomor antrean'}.
 					</p>
+
+					<!--
+						The freshness stamp (P-10). The time is the last
+						SUCCESSFUL fetch, never the current time printed on a
+						failed poll — and the "otomatis tiap 30 detik" half
+						appears only while polling is actually running. A
+						terminal visit shows the stamp alone: its data is
+						final, so there is nothing left to refresh. The
+						stamp is aria-live="off" inside the polite result
+						region: it changes as the clock ticks, and announcing
+						every change would spam a screen reader.
+					-->
+					{#if lastUpdatedAt}
+						<p class="sigap-status__updated" data-testid="status-updated" aria-live="off">
+							Terakhir diperbarui {updatedLabel}{#if pollingActive}
+								· diperbarui otomatis tiap 30 detik{/if}
+						</p>
+						{#if pollingActive}
+							<Button variant="ghost" onClick={refreshNow} disabled={refreshing}>
+								{refreshing ? 'Memperbarui…' : 'Perbarui sekarang'}
+							</Button>
+						{/if}
+					{/if}
 
 					<Button variant="ghost" onClick={reset}>Cek kode lain</Button>
 
@@ -584,6 +732,18 @@
 	}
 
 	.sigap-status__found-by {
+		margin: 0;
+		font-size: var(--sigap-type-caption);
+		color: var(--sigap-muted);
+	}
+
+	/*
+		The freshness stamp. Muted caption text: it is bookkeeping about the
+		receipt, not the receipt itself, so it must not compete with the
+		progress indicator. No live/real-time claim — the "otomatis tiap 30
+		detik" half names the mechanism honestly (polling, not a push feed).
+	*/
+	.sigap-status__updated {
 		margin: 0;
 		font-size: var(--sigap-type-caption);
 		color: var(--sigap-muted);
