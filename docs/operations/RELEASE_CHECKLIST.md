@@ -36,7 +36,7 @@ the live environment.
 | C1 | `SIGAP_ENV` set | **not `local`** — recommend exactly `production`. The API guard compares case-INSENSITIVELY (`strings.EqualFold`), so any case-variant of `local` (e.g. `Local`) is treated as local and would permit the dev flags below. | **OPERATOR** |
 | C2 | `SIGAP_DEV_IDENTITY` unset/false | unset or `false` | **OPERATOR** |
 | C3 | `SIGAP_AUTH_MODE` | `jwt` | **OPERATOR** |
-| C4 | `SIGAP_AUTH_ISSUER` / `_AUDIENCE` / `_JWKS_URL` | set (jwt mode) | **OPERATOR** |
+| C4 | `SIGAP_AUTH_ISSUER` / `_AUDIENCE` / `_JWKS_URL` | set (jwt mode); **issuer and audience identical in web and api**; **JWKS URL is the deployment's own `<baseURL>/api/auth/jwks`** — never a retired IdP (a dead JWKS host 403s every admin route; found 2 Dec 2026) | **OPERATOR** |
 | C5 | `PUBLIC_SUPABASE_URL` configured | set (publishable) | **OPERATOR** |
 | C6 | `PUBLIC_SUPABASE_ANON_KEY` configured | set (publishable; **never** a service-role key) | **OPERATOR** |
 | C7 | `SIGAP_API_INTERNAL` configured | resolves to the API (`http://api:8080`) | **OPERATOR** |

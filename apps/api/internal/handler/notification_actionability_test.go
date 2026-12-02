@@ -141,6 +141,16 @@ func seedGlobalReaderActor(t *testing.T, pool *pgxpool.Pool, subject string, per
 	if err := seedUserRoles(ctx, pool, userID, "", perms); err != nil {
 		t.Fatalf("seed global role: %v", err)
 	}
+	// Migration 0017 pre-seeds the system roles, so a 'super_admin' row
+	// already exists in a fresh test database. Move it aside first: the
+	// seeded row has no user in this isolated test database, and the
+	// synthetic role below must take the load-bearing name (see the helper
+	// doc comment). Without this the rename below violates roles_name_key.
+	if _, err := pool.Exec(ctx,
+		`UPDATE roles SET name = 'super_admin_migration_seed'
+		 WHERE name = 'super_admin'`); err != nil {
+		t.Fatalf("move aside migration-seeded super_admin: %v", err)
+	}
 	if _, err := pool.Exec(ctx,
 		`UPDATE roles SET name = 'super_admin'
 		 WHERE id = (SELECT role_id FROM user_roles

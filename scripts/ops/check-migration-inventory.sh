@@ -48,9 +48,11 @@ EXPECTED_SHA256="0012_service_day_wib.sql:618154620aa57c9b044b2a19423ff24358ec05
 # above — the regional batch (0012-0014) stays the exact set for contexts C/D
 # and must not be repurposed as an ordinary-branch allowance. 0015 is the
 # queue-counter atomicity fix; 0016 is the facilities geo/demo columns for
-# data honesty (Fase 1). Neither is part of the regional release.
-EXPECTED_HOTFIX="packages/db/migrations/0015_queue_ticket_service_date_unique.sql packages/db/migrations/0016_facilities_geo_demo.sql"
-EXPECTED_HOTFIX_SHA256="0015_queue_ticket_service_date_unique.sql:926e98e136ec0aa86168637576379d84371b77a7dd53b22636cea31fd3558dad 0016_facilities_geo_demo.sql:ccf4dab5587512f482e2e1f10f531a9fb2f210384a9dc7994c30824a282c3206"
+# data honesty (Fase 1); 0017 codifies the RBAC role->permission grants that
+# were previously only in the dev-only seed (a fresh production database had
+# zero grants and every admin route 403'd). Neither is part of the regional release.
+EXPECTED_HOTFIX="packages/db/migrations/0015_queue_ticket_service_date_unique.sql packages/db/migrations/0016_facilities_geo_demo.sql packages/db/migrations/0017_rbac_role_permissions.sql"
+EXPECTED_HOTFIX_SHA256="0015_queue_ticket_service_date_unique.sql:926e98e136ec0aa86168637576379d84371b77a7dd53b22636cea31fd3558dad 0016_facilities_geo_demo.sql:ccf4dab5587512f482e2e1f10f531a9fb2f210384a9dc7994c30824a282c3206 0017_rbac_role_permissions.sql:a8da97bf87cc2a5449dfa8fadd67ab84b76bbf392e5cc8c4bb2afeb2c8832ce7"
 
 branch='' baseline='' context=''
 while [ $# -gt 0 ]; do
