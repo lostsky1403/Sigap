@@ -83,6 +83,7 @@ export const actions: Actions = {
 			// explicitly so a future default change cannot silently switch
 			// enrolment to the OTP factor, which has no delivery channel.
 			const result = await auth.api.enableTwoFactor({
+				headers: request.headers,
 				body: { method: 'totp', password }
 			});
 			// The return type is a union over the method: narrow to the
@@ -129,7 +130,11 @@ export const actions: Actions = {
 			});
 		}
 		try {
-			await auth.api.verifyTOTP({ body: { code } });
+			// The request headers carry the session cookie: without them
+			// Better Auth cannot see the session and answers UNAUTHORIZED
+			// even for a signed-in account (same rule as `logout` and the
+			// `hooks.server.ts` session lookup).
+			await auth.api.verifyTOTP({ headers: request.headers, body: { code } });
 		} catch (err) {
 			const { status, message } = describeTwoFactorError(err);
 			// Keep the enrollment material on the page: the person still
@@ -156,7 +161,7 @@ export const actions: Actions = {
 		try {
 			// The plugin requires a live session (not a fresh one — see the
 			// correction in design/email-recovery-mfa.md) and the password.
-			await auth.api.disableTwoFactor({ body: { password } });
+			await auth.api.disableTwoFactor({ headers: request.headers, body: { password } });
 		} catch (err) {
 			const { status, message } = describeTwoFactorError(err);
 			return fail(status, { message });
@@ -178,7 +183,10 @@ export const actions: Actions = {
 			return fail(400, { message: 'Kata sandi wajib diisi.' });
 		}
 		try {
-			const result = await auth.api.generateBackupCodes({ body: { password } });
+			const result = await auth.api.generateBackupCodes({
+				headers: request.headers,
+				body: { password }
+			});
 			const backupCodes = Array.isArray(result?.backupCodes) ? result.backupCodes : [];
 			if (backupCodes.length === 0) {
 				return fail(503, { message: 'Layanan sedang bermasalah. Silakan coba lagi.' });

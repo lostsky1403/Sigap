@@ -67,20 +67,22 @@ export const actions: Actions = {
 			}
 		}
 		try {
-			// The sveltekitCookies plugin routes cookies through SvelteKit's
-			// cookies API, so the signed `two_factor` challenge cookie the
-			// password step set is read here with no manual handling. On
-			// success the plugin creates the session and sets its cookie;
-			// the challenge row is spent, so it cannot be replayed.
+			// The request headers must be forwarded: the plugin reads the
+			// session (security page) or the signed `two_factor` challenge
+			// cookie (this page) out of them, and without them it answers
+			// UNAUTHORIZED even when the cookie is present. Same rule as
+			// `logout` and the `hooks.server.ts` session lookup. On success
+			// the plugin creates the session and sets its cookie; the
+			// challenge row is spent, so it cannot be replayed.
 			//
 			// No "trust this device" option is offered: the 30-day trusted
 			// device cookie is the longest-lived credential in the config,
 			// and staff must not enable it on shared equipment. Deliberate
 			// v1 scope, recorded in the PR.
 			if (method === 'backup') {
-				await auth.api.verifyBackupCode({ body: { code } });
+				await auth.api.verifyBackupCode({ headers: request.headers, body: { code } });
 			} else {
-				await auth.api.verifyTOTP({ body: { code } });
+				await auth.api.verifyTOTP({ headers: request.headers, body: { code } });
 			}
 		} catch (err) {
 			const { status, message } = describeTwoFactorError(err);
