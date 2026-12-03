@@ -38,6 +38,7 @@
     "@types/node": "^26.6.3",
     "@types/nodemailer": "^8.0.2",
     "@types/pg": "^8",
+    "@types/qrcode": "^1.5.6",
     "autoprefixer": "^10.4.19",
     "jsdom": "^25.0.1",
     "postcss": "^8.4.38",
@@ -56,6 +57,7 @@
     "kysely": "^0.29.0",
     "lucide-svelte": "^1.0.1",
     "nodemailer": "^10.6.2",
-    "pg": "^8"
+    "pg": "^8",
+    "qrcode": "^1.5.4"
   }
 }

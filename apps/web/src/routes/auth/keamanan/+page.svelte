@@ -20,11 +20,10 @@
 	 * or a password itself.
 	 *
 	 * Two deliberate v1 limits, stated on the page rather than hidden:
-	 * QR-code scanning is not offered (no QR library in the repo, and a
-	 * secret must never be sent to an external QR service), so enrolment
-	 * is by manual secret entry; and there is no "trust this device"
-	 * option, because the 30-day trusted-device cookie is the
-	 * longest-lived credential in the config.
+	 * there is no "trust this device" option, because the 30-day
+	 * trusted-device cookie is the longest-lived credential in the config.
+	 * Enrolment offers both QR scanning (rendered locally, so the secret
+	 * never leaves the server) and manual secret entry.
 	 */
 
 	export let form: ActionData | undefined = undefined;
@@ -35,6 +34,7 @@
 	/** Enrolment pending: the enable action returned the TOTP material. */
 	$: pendingTotpURI = typeof form?.totpURI === 'string' ? form.totpURI : '';
 	$: pendingSecret = typeof form?.totpSecret === 'string' ? form.totpSecret : '';
+	$: pendingTotpQR = typeof form?.totpQR === 'string' ? form.totpQR : '';
 	$: pendingCodes = Array.isArray(form?.backupCodes) ? (form.backupCodes as string[]) : [];
 	$: pending = pendingTotpURI !== '' && pendingCodes.length > 0;
 	/** Freshly regenerated codes, shown once. */
@@ -232,11 +232,21 @@
 			<div class="sigap-auth__step">
 				<h2 class="sigap-auth__step-title">Langkah 1 — Tambahkan akun ke aplikasi autentikator</h2>
 				<p class="sigap-auth__hint">
-					Pindai kode QR belum tersedia di halaman ini. Masukkan kunci di bawah ini secara
-					manual di aplikasi autentikator Anda (Google Authenticator, Microsoft
-					Authenticator, atau sejenisnya), atau salin tautan di bawah kunci ke aplikasi yang
-					mendukungnya.
+					Pindai kode QR di bawah ini dengan aplikasi autentikator Anda (Google
+					Authenticator, Microsoft Authenticator, atau sejenisnya). Bila pemindai
+					tidak tersedia, masukkan kunci manual di bawah ini, atau salin tautan di
+					bawah kunci ke aplikasi yang mendukungnya.
 				</p>
+				{#if pendingTotpQR}
+					<img
+						class="sigap-auth__qr"
+						data-testid="two-factor-qr"
+						src={pendingTotpQR}
+						alt="Kode QR untuk menambahkan akun ke aplikasi autentikator"
+						width="200"
+						height="200"
+					/>
+				{/if}
 				<Field id="totp-secret" label="Kunci autentikator">
 					<div class="sigap-auth__copy-row">
 						<Input id="totp-secret" name="totp-secret" type="text" value={pendingSecret} readonly />
@@ -443,6 +453,21 @@
 		font-size: var(--sigap-type-body);
 		font-weight: 600;
 		color: var(--sigap-foreground);
+	}
+
+	/*
+	 * The QR stays on a white card even in dark mode: scanners need the
+	 * light quiet zone around the modules, and the PNG itself is black on
+	 * white. The fixed 200px box matches the rendered image size.
+	 */
+	.sigap-auth__qr {
+		display: block;
+		width: 200px;
+		height: 200px;
+		padding: var(--sigap-space-2);
+		background-color: #fff;
+		border: 1px solid var(--sigap-border-subtle);
+		border-radius: var(--sigap-radius-control);
 	}
 
 	.sigap-auth__copy-row {
