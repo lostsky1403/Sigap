@@ -12,7 +12,11 @@
 		type ScheduleFormErrors,
 		type ScheduleFormValues
 	} from './scheduleForm';
-	import type { AdminSchedule, ScheduleMutationOptions } from '$lib/api/types/api';
+	import type {
+		AdminPractitioner,
+		AdminSchedule,
+		ScheduleMutationOptions
+	} from '$lib/api/types/api';
 
 	/**
 	 * T-3B5-03: the schedule create/edit form.
@@ -32,17 +36,33 @@
 	 * There is deliberately no fallback to the read list. If the options call
 	 * fails, the editor shows the failure; it does not substitute a guess.
 	 *
-	 * NO PRACTITIONER FIELD OF ANY KIND.
+	 * THE PRACTITIONER FIELD (P-12).
 	 *
-	 * Not a select (there is no practitioner catalog to select from), not a
-	 * name (there is none to display), not a UUID (a machine identifier where a
-	 * person belongs), and not free text (fabrication waiting to happen). The
-	 * absence is the requirement, and `scheduleForm.toScheduleRequest` makes it
-	 * structural: `practitioner_id` is not a property of the body it returns, so
-	 * no edit to this component can put one on the wire.
+	 * A select, and only a select: the options are the active practitioners
+	 * of the selected facility from the catalog (`practitioners` prop), so
+	 * the value is always a name a human could check. Not a UUID field (a
+	 * machine identifier where a person belongs), and not free text
+	 * (fabrication waiting to happen). When the catalog is empty at the
+	 * selected facility the field says so honestly ("Belum ada praktisi")
+	 * and the schedule can still be saved without one — a schedule without
+	 * a practitioner is legal, and the body then carries no
+	 * `practitioner_id` key at all (see `scheduleForm.toScheduleRequest`).
+	 *
+	 * The row's CURRENT practitioner is kept as an option even when they
+	 * are inactive, labelled "(nonaktif)": an edit that changes only the
+	 * time must not silently unlink the person, and an operator who wants
+	 * the link gone clears the field deliberately instead.
 	 */
 	export let options: ScheduleMutationOptions | null = null;
 	export let optionsLoading: boolean = false;
+	/**
+	 * The practitioner catalog, all facilities in scope (active AND
+	 * inactive — the editor filters to active itself; the schedules page
+	 * loads this alongside the read table). `null` is not used: an empty
+	 * array is a known-empty catalog, and the field says so.
+	 */
+	export let practitioners: AdminPractitioner[] = [];
+	export let practitionersLoading: boolean = false;
 	export let editing: AdminSchedule | null = null;
 	export let busy: boolean = false;
 	export let submitError: string = '';
@@ -68,6 +88,7 @@
 		return {
 			facility_id: '',
 			service_unit_id: '',
+			practitioner_id: '',
 			schedule_date: '',
 			start_time: '',
 			end_time: '',
@@ -86,6 +107,14 @@
 		return {
 			facility_id: schedule.facility_id,
 			service_unit_id: schedule.service_unit_id,
+			// A NULL practitioner arrives as an absent key; the zero-UUID
+			// sentinel the Go list uses for the same absence is not a
+			// practitioner either, so both seed to "none".
+			practitioner_id:
+				schedule.practitioner_id &&
+				schedule.practitioner_id !== '00000000-0000-0000-0000-000000000000'
+					? schedule.practitioner_id
+					: '',
 			schedule_date: schedule.schedule_date,
 			// `start_time` arrives as `HH:MM:SS` from Postgres `::text`. Trimming
 			// the seconds keeps the value round-trippable: Go's strict check
@@ -128,7 +157,37 @@
 	 * operator is still typing into, which reads as an accusation. Messages
 	 * appear once a submit has been attempted, and then track the field live.
 	 */
-	$: liveErrors = validateScheduleForm(values);
+	/**
+	 * The practitioners offered for the selected facility: active ones,
+	 * plus the row's current practitioner when editing even if they are
+	 * inactive (labelled "(nonaktif)" below) — see the header comment.
+	 * A practitioner from another facility is never reachable here, which
+	 * is the same facility-scoped guarantee the service-unit list
+	 * provides.
+	 */
+	$: offeredPractitioners = practitioners.filter(
+		(practitioner) =>
+			practitioner.facility_id === values.facility_id &&
+			(practitioner.is_active || practitioner.id === editing?.practitioner_id)
+	);
+	$: offeredPractitionerIds = offeredPractitioners.map((practitioner) => practitioner.id);
+	// The leading "Tanpa praktisi" entry is a REAL option, not the
+	// placeholder: the shared Select disables its placeholder, so without
+	// this entry a chosen practitioner could never be cleared again —
+	// and clearing is exactly how an operator unlinks a schedule.
+	$: practitionerOptions = [
+		{ value: '', label: 'Tanpa praktisi' },
+		...offeredPractitioners.map((practitioner) => ({
+			value: practitioner.id,
+			label: practitioner.is_active
+				? practitioner.role
+					? `${practitioner.display_name} (${practitioner.role})`
+					: practitioner.display_name
+				: `${practitioner.display_name} (nonaktif)`
+		}))
+	];
+
+	$: liveErrors = validateScheduleForm(values, offeredPractitionerIds);
 	$: shownErrors = submitted ? liveErrors : {};
 
 	/**
@@ -157,9 +216,27 @@
 	function handleFacilityChange() {
 		const stillOffered = (facilities.find((facility) => facility.id === values.facility_id)
 			?.service_units ?? []).some((unit) => unit.id === values.service_unit_id);
+		const next = { ...values };
 		if (!stillOffered) {
-			values = { ...values, service_unit_id: '' };
+			next.service_unit_id = '';
 		}
+		// A practitioner belongs to exactly one facility, so changing
+		// facility invalidates the chosen one the same way it invalidates
+		// the service unit. Clearing is safe here (unlike on first seed):
+		// the operator just chose a new facility, and keeping a person
+		// from the old one would be refused by the server with 400.
+		if (
+			next.practitioner_id !== '' &&
+			!practitioners.some(
+				(practitioner) =>
+					practitioner.id === next.practitioner_id &&
+					practitioner.facility_id === next.facility_id &&
+					practitioner.is_active
+			)
+		) {
+			next.practitioner_id = '';
+		}
+		values = next;
 	}
 
 	/**
@@ -194,8 +271,11 @@
 	 */
 	export function submit() {
 		submitted = true;
-		if (!isScheduleFormValid(values)) return;
-		onSubmit(toScheduleRequest(values), editing?.id ?? null);
+		if (!isScheduleFormValid(values, offeredPractitionerIds)) return;
+		onSubmit(
+			toScheduleRequest(values, { includeEmptyPractitioner: editing !== null }),
+			editing?.id ?? null
+		);
 	}
 </script>
 
@@ -245,6 +325,39 @@
 			placeholder="Pilih unit layanan"
 			disabled={selectedFacility === undefined}
 			options={serviceUnits}
+		/>
+	</Field>
+
+	<Field
+		id="schedule-practitioner"
+		label="Praktisi"
+		error={shownErrors.practitioner_id ?? ''}
+		helper={
+			values.facility_id === ''
+				? 'Pilih fasilitas terlebih dahulu.'
+				: offeredPractitioners.length === 0
+					? 'Belum ada praktisi di fasilitas ini — jadwal tetap dapat disimpan tanpa praktisi.'
+				: 'Hanya praktisi aktif di fasilitas terpilih. Kosongkan bila jadwal belum menunjuk praktisi.'
+		}
+		let:controlId
+		let:describedBy
+		let:invalid
+	>
+		<Select
+			id={controlId}
+			{describedBy}
+			{invalid}
+			size={DENSITY.adminComfortable}
+			bind:value={values.practitioner_id}
+			placeholder={
+				practitionersLoading
+					? 'Memuat praktisi...'
+					: offeredPractitioners.length === 0
+					? 'Belum ada praktisi'
+					: 'Tanpa praktisi'
+			}
+			disabled={selectedFacility === undefined}
+			options={practitionerOptions}
 		/>
 	</Field>
 

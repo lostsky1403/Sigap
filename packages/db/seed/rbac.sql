@@ -201,3 +201,44 @@ INSERT INTO role_permissions (role_id, permission_id)
 SELECT r.id, p.id FROM role_ids r CROSS JOIN perm_ids p
 WHERE r.name = 'super_admin'
 ON CONFLICT (role_id, permission_id) DO NOTHING;
+
+-- ---------------------------------------------------------------------------
+-- Practitioner-catalog permissions (P-12).
+-- Mirrors packages/db/migrations/0019_practitioner_permissions.sql, which
+-- is the production source of truth for these keys. Dev parity only: the
+-- grant set mirrors schedule.read / schedule.manage — read to all four
+-- system roles, manage to super_admin and facility_admin — because the
+-- catalog exists to serve schedule linking, and an operator or viewer who
+-- can read a schedule must be able to read the name on it.
+-- Idempotent; existing rows are NOT modified.
+-- ---------------------------------------------------------------------------
+
+-- New permission keys (insert-if-missing via ON CONFLICT).
+INSERT INTO permissions (key, description) VALUES
+  ('practitioner.read', 'View practitioners in the facility catalog'),
+  ('practitioner.manage', 'Create and update practitioners in the facility catalog')
+ON CONFLICT (key) DO NOTHING;
+
+-- super_admin and facility_admin get BOTH practitioner.read and practitioner.manage.
+WITH role_ids AS (
+  SELECT id, name FROM roles WHERE name IN ('super_admin','facility_admin')
+),
+perm_ids AS (
+  SELECT id, key FROM permissions WHERE key IN ('practitioner.read', 'practitioner.manage')
+)
+INSERT INTO role_permissions (role_id, permission_id)
+SELECT r.id, p.id FROM role_ids r CROSS JOIN perm_ids p
+WHERE r.name IN ('super_admin','facility_admin')
+ON CONFLICT (role_id, permission_id) DO NOTHING;
+
+-- operator and viewer get practitioner.read only.
+WITH role_ids AS (
+  SELECT id, name FROM roles WHERE name IN ('operator','viewer')
+),
+perm_ids AS (
+  SELECT id, key FROM permissions WHERE key IN ('practitioner.read')
+)
+INSERT INTO role_permissions (role_id, permission_id)
+SELECT r.id, p.id FROM role_ids r CROSS JOIN perm_ids p
+WHERE r.name IN ('operator','viewer') AND p.key = 'practitioner.read'
+ON CONFLICT (role_id, permission_id) DO NOTHING;

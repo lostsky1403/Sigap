@@ -1,32 +1,40 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { createSchedule, updateSchedule, type ScheduleInput } from './admin';
-import { toScheduleRequest, type ScheduleFormValues } from '$lib/admin/scheduleForm';
+import {
+	toScheduleRequest,
+	validateScheduleForm,
+	type ScheduleFormValues
+} from '$lib/admin/scheduleForm';
 
 /**
- * T-3B5 §6: `practitioner_id` must never appear in a schedule mutation body.
+ * P-12: the `practitioner_id` wire rules for schedule mutation bodies.
  *
- * This is the requirement most likely to be broken by an innocent-looking edit,
- * and the most expensive to get wrong, so it is asserted in three independent
- * ways. Any one of them alone would be weak:
+ * This file REPLACES the T-3B5 §6 suite, which asserted that
+ * `practitioner_id` never appears in a schedule body at all. That
+ * assertion was correct when there was no practitioner catalog: any
+ * value would have been unfalsifiable, a fact in the database that no
+ * human could confirm or correct. P-12 is the phase that comment
+ * awaited — the catalog, the editor select, and the E2E now exist — so
+ * the rule is no longer "never send it" but "send it exactly when the
+ * operator chose a practitioner, and never as a lie":
  *
- *  1. The REQUEST BODY, serialized. This is the only assertion that speaks to
- *     what actually goes on the wire. A type-level guarantee cannot catch a
- *     `...(rest as Record<string, unknown>)` spread, and the requirement is
- *     about the request, not about what the compiler permits.
+ *  CREATE with a practitioner chosen  -> `practitioner_id` present, the chosen id.
+ *  CREATE with none (empty catalog, or "Tanpa praktisi")
+ *                                     -> the key ABSENT. Not null, not "".
+ *                                       Omitting it is what keeps the schedule
+ *                                       practitioner-less without the server
+ *                                       having to guess what null means.
+ *  UPDATE with a practitioner chosen  -> key present, the chosen id.
+ *  UPDATE with none (cleared)         -> key present as "". Go treats "" as
+ *                                       NULL on update, and omitting the key
+ *                                       would silently KEEP the old
+ *                                       practitioner — the one outcome the
+ *                                       operator did not ask for.
+ *  UPDATE of an unrelated field       -> key absent; the link is untouched.
  *
- *  2. The BUILD FUNCTION, whose return type has no such key. So a future
- *     contributor adding the field has to edit this module, and the diff shows
- *     it.
- *
- *  3. THE SOURCE, for any other code path that might build a schedule body.
- *     Two call sites building the payload independently is how the two would
- *     drift, and the one that drifts is the one nobody tests.
- *
- * WHY THE ABSENCE MATTERS AT ALL. `practitioner_schedules.practitioner_id` is
- * nullable, and Go accepts the field — so a body carrying it would be persisted
- * silently. There is no practitioner catalog in SIGAP, so nothing could ever
- * verify the value, and no UI would show it. It would be a fact in the database
- * that no human could confirm or correct.
+ * Asserted in two independent ways: the serialized request body (what
+ * actually goes on the wire), and the build function `toScheduleRequest`
+ * (the single place a body is assembled, so the two cannot drift).
  */
 
 const fetchMock = vi.fn();
@@ -46,6 +54,8 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
+const PRACTITIONER_ID = '00000000-0000-0000-0000-0000000000ff';
+
 function validInput(): ScheduleInput {
 	return {
 		facility_id: '00000000-0000-0000-0000-00000000d000',
@@ -58,14 +68,38 @@ function validInput(): ScheduleInput {
 	};
 }
 
+function validForm(): ScheduleFormValues {
+	return {
+		facility_id: 'f-1',
+		service_unit_id: 's-1',
+		practitioner_id: '',
+		schedule_date: '2026-09-30',
+		start_time: '09:00',
+		end_time: '12:00',
+		slot_minutes: '30',
+		capacity_per_slot: '2'
+	};
+}
+
 /** The literal JSON text of the last request, which is what the server sees. */
 function lastBody(): Record<string, unknown> {
 	const [, init] = fetchMock.mock.calls[fetchMock.mock.calls.length - 1];
 	return JSON.parse(String((init as RequestInit).body));
 }
 
-describe('schedule CREATE body omits practitioner_id', () => {
-	it('serializes without the key', async () => {
+function lastRawBody(): string {
+	return String((fetchMock.mock.calls[fetchMock.mock.calls.length - 1][1] as RequestInit).body);
+}
+
+describe('schedule CREATE body carries practitioner_id exactly when chosen', () => {
+	it('sends the chosen practitioner id', async () => {
+		await createSchedule({ ...validInput(), practitioner_id: PRACTITIONER_ID });
+		const body = lastBody();
+		expect(body.practitioner_id).toBe(PRACTITIONER_ID);
+		expect(lastRawBody()).toContain(`"practitioner_id":"${PRACTITIONER_ID}"`);
+	});
+
+	it('omits the key entirely when no practitioner is chosen', async () => {
 		await createSchedule(validInput());
 		const body = lastBody();
 		expect(body).not.toHaveProperty('practitioner_id');
@@ -83,82 +117,59 @@ describe('schedule CREATE body omits practitioner_id', () => {
 		]);
 	});
 
-	it('does not send it as null, empty string, or undefined either', async () => {
+	it('does not send it as null or empty string on create either', async () => {
 		await createSchedule(validInput());
 		// JSON.stringify drops undefined, so a careless spread could leave the key
 		// absent (fine) or present with a null/empty value (NOT fine — that would
-		// clear an existing practitioner on update).
-		const raw = String(
-			(fetchMock.mock.calls[0][1] as RequestInit).body
-		);
-		expect(raw).not.toContain('practitioner');
-	});
-
-	it('the input type has no practitioner field to populate', () => {
-		// A compile-time property, asserted as a runtime one so the intent
-		// survives into the test output.
-		const keys = Object.keys(validInput());
-		expect(keys).not.toContain('practitioner_id');
+		// be a practitioner claim with no practitioner in it).
+		expect(lastRawBody()).not.toContain('practitioner');
 	});
 });
 
-describe('schedule UPDATE body omits practitioner_id', () => {
-	it('serializes without the key on a partial update', async () => {
+describe('schedule UPDATE body carries practitioner_id exactly when the link changes', () => {
+	it('sends the chosen practitioner id on a full update', async () => {
+		await updateSchedule('sched-1', { ...validInput(), practitioner_id: PRACTITIONER_ID });
+		const body = lastBody();
+		expect(body.practitioner_id).toBe(PRACTITIONER_ID);
+		expect(body.facility_id).toBe(validInput().facility_id);
+	});
+
+	it('sends an empty string to unlink, never an omitted key', async () => {
+		// Omitting the key would silently keep the old practitioner; ""
+		// is the explicit unlink the server understands.
+		await updateSchedule('sched-1', { practitioner_id: '' });
+		expect(lastBody()).toEqual({ practitioner_id: '' });
+	});
+
+	it('omits the key on an unrelated partial update, leaving the link untouched', async () => {
 		await updateSchedule('sched-1', { slot_minutes: 45, capacity_per_slot: 3 });
 		const body = lastBody();
 		expect(body).not.toHaveProperty('practitioner_id');
 		expect(body).toEqual({ slot_minutes: 45, capacity_per_slot: 3 });
 	});
-
-	it('serializes without the key on a full update', async () => {
-		await updateSchedule('sched-1', validInput());
-		const body = lastBody();
-		expect(body).not.toHaveProperty('practitioner_id');
-		expect(body.facility_id).toBe(validInput().facility_id);
-	});
-
-	/**
-	 * The case that would do real damage.
-	 *
-	 * An update seeded from an existing row is exactly where a practitioner id
-	 * could be carried along "just to be safe" — and it would be silently
-	 * written back, or worse, nulled. The body builder never reads the row, so
-	 * the value cannot travel.
-	 */
-	it('carries no practitioner value from the row being edited', () => {
-		const row = {
-			...validInput(),
-			id: 'sched-1',
-			practitioner_id: '00000000-0000-0000-0000-0000000000ff',
-			is_active: true
-		};
-		const body = toScheduleRequest({
-			facility_id: row.facility_id,
-			service_unit_id: row.service_unit_id,
-			schedule_date: row.schedule_date,
-			start_time: row.start_time,
-			end_time: row.end_time,
-			slot_minutes: String(row.slot_minutes),
-			capacity_per_slot: String(row.capacity_per_slot)
-		});
-		expect(body).not.toHaveProperty('practitioner_id');
-		expect(JSON.stringify(body)).not.toContain('practitioner');
-	});
 });
 
-describe('toScheduleRequest builds a practitioner-free body', () => {
-	const form: ScheduleFormValues = {
-		facility_id: 'f-1',
-		service_unit_id: 's-1',
-		schedule_date: '2026-09-30',
-		start_time: '09:00',
-		end_time: '12:00',
-		slot_minutes: '30',
-		capacity_per_slot: '2'
-	};
+describe('toScheduleRequest builds the practitioner key per the wire rules', () => {
+	it('includes the chosen id on create', () => {
+		const body = toScheduleRequest({ ...validForm(), practitioner_id: PRACTITIONER_ID });
+		expect(body.practitioner_id).toBe(PRACTITIONER_ID);
+		expect(Object.keys(body).sort()).toEqual([
+			'capacity_per_slot',
+			'end_time',
+			'facility_id',
+			'practitioner_id',
+			'schedule_date',
+			'service_unit_id',
+			'slot_minutes',
+			'start_time'
+		]);
+	});
 
-	it('carries exactly the seven schedule fields', () => {
-		expect(Object.keys(toScheduleRequest(form)).sort()).toEqual([
+	it('omits the key on create when no practitioner is chosen', () => {
+		const body = toScheduleRequest(validForm());
+		expect(body).not.toHaveProperty('practitioner_id');
+		expect(JSON.stringify(body)).not.toContain('practitioner');
+		expect(Object.keys(body).sort()).toEqual([
 			'capacity_per_slot',
 			'end_time',
 			'facility_id',
@@ -169,6 +180,19 @@ describe('toScheduleRequest builds a practitioner-free body', () => {
 		]);
 	});
 
+	it('sends "" on update when the practitioner was cleared', () => {
+		const body = toScheduleRequest(validForm(), { includeEmptyPractitioner: true });
+		expect(body.practitioner_id).toBe('');
+	});
+
+	it('sends the chosen id on update too', () => {
+		const body = toScheduleRequest(
+			{ ...validForm(), practitioner_id: PRACTITIONER_ID },
+			{ includeEmptyPractitioner: true }
+		);
+		expect(body.practitioner_id).toBe(PRACTITIONER_ID);
+	});
+
 	/**
 	 * Numbers, not strings.
 	 *
@@ -177,37 +201,47 @@ describe('toScheduleRequest builds a practitioner-free body', () => {
 	 * that a field was wrong — so the conversion is asserted here.
 	 */
 	it('converts the numeric fields to numbers', () => {
-		const body = toScheduleRequest(form);
+		const body = toScheduleRequest(validForm());
 		expect(typeof body.slot_minutes).toBe('number');
 		expect(typeof body.capacity_per_slot).toBe('number');
 		expect(body.slot_minutes).toBe(30);
 		expect(body.capacity_per_slot).toBe(2);
 	});
+
+	/**
+	 * A form seeded from an existing row keeps its practitioner.
+	 *
+	 * An update seeded from a row is exactly where a practitioner id could
+	 * be lost "just to be safe" — and the schedule would come back
+	 * practitioner-less, or worse, silently keep a practitioner the
+	 * operator meant to clear. The builder reads the form value, so the
+	 * value travels.
+	 */
+	it('keeps the practitioner of the row being edited', () => {
+		const body = toScheduleRequest(
+			{ ...validForm(), practitioner_id: PRACTITIONER_ID },
+			{ includeEmptyPractitioner: true }
+		);
+		expect(body.practitioner_id).toBe(PRACTITIONER_ID);
+	});
 });
 
-describe('no code path builds a schedule body with a practitioner', () => {
-	/**
-	 * The source-level backstop.
-	 *
-	 * The behavioural tests above cover the paths that exist today. This one
-	 * fails if a NEW path is added that sends the field, which is the drift the
-	 * per-call-site tests cannot see coming. It reads the module and the editor,
-	 * strips comments so this file's own explanation is not what matches, and
-	 * then requires the key to be absent from executable code.
-	 */
-	it('neither the client nor the editor names the key in executable code', async () => {
-		const { readFile } = await import('node:fs/promises');
-		const files = ['src/lib/api/endpoints/admin.ts', 'src/lib/admin/scheduleForm.ts', 'src/lib/admin/ScheduleEditor.svelte'];
+describe('validateScheduleForm rejects a practitioner outside the offered set', () => {
+	it('rejects a chosen id that is not offered at the facility', () => {
+		const errors = validateScheduleForm(
+			{ ...validForm(), practitioner_id: PRACTITIONER_ID },
+			['00000000-0000-0000-0000-0000000000aa']
+		);
+		expect(errors.practitioner_id).toBe('Praktisi tidak tersedia di fasilitas ini.');
+	});
 
-		for (const file of files) {
-			const source = await readFile(file, 'utf8');
-			const code = source
-				.replace(/\/\*[\s\S]*?\*\//g, '')
-				.replace(/\/\/[^\n]*/g, '')
-				.replace(/<!--[\s\S]*?-->/g, '');
-			expect(code, `${file} must not name practitioner_id in code`).not.toMatch(
-				/practitioner_id/
-			);
-		}
+	it('accepts a chosen id that is offered, and accepts no choice at all', () => {
+		expect(
+			validateScheduleForm(
+				{ ...validForm(), practitioner_id: PRACTITIONER_ID },
+				[PRACTITIONER_ID]
+			)
+		).toEqual({});
+		expect(validateScheduleForm(validForm(), [])).not.toHaveProperty('practitioner_id');
 	});
 });

@@ -356,6 +356,11 @@ export interface AdminServiceUnit {
  * `practitioner_id` is a plain string with omitempty, so a NULL practitioner
  * drops the key. Dates and times arrive as Postgres text casts, hence
  * "YYYY-MM-DD" and "HH:MM:SS" rather than RFC3339.
+ *
+ * P-12: the schedule now also carries its practitioner through the
+ * practitioner catalog (`AdminPractitioner` below), resolved client-side
+ * by `practitionerName` — the same join pattern as facility and service
+ * unit, so an unresolvable id renders as "-" rather than a raw UUID.
  */
 export interface AdminSchedule {
 	id: string;
@@ -367,6 +372,31 @@ export interface AdminSchedule {
 	end_time: string;
 	slot_minutes: number;
 	capacity_per_slot: number;
+	is_active: boolean;
+	created_at?: string;
+	updated_at?: string;
+}
+
+/**
+ * One row of the practitioner catalog (P-12), from
+ * `GET /api/v1/admin/practitioners`.
+ *
+ * The catalog carries NO sensitive PII by design: `display_name` is the
+ * name as it appears on a schedule, `role` is a gelar/spesialisasi
+ * ("dokter_umum", "dokter_gigi", ...). There is no NIK, STR number,
+ * address, or personal phone field, and none may be added without a new
+ * decision. `role` is absent when NULL.
+ *
+ * The list carries BOTH active and inactive practitioners: a deactivated
+ * practitioner still names the schedules they practiced, so filtering
+ * them out here would render those rows as "-". The schedule editor
+ * filters to active practitioners instead.
+ */
+export interface AdminPractitioner {
+	id: string;
+	facility_id: string;
+	display_name: string;
+	role?: string;
 	is_active: boolean;
 	created_at?: string;
 	updated_at?: string;
@@ -417,6 +447,18 @@ export interface ScheduleOptionFacility {
  */
 export interface ScheduleMutationOptions {
 	facilities: ScheduleOptionFacility[];
+}
+
+/**
+ * The practitioner mutation-options payload (P-12).
+ *
+ * The same shape and the same contract as `ScheduleMutationOptions`:
+ * an EMPTY `facilities` array is a normal, successful answer meaning
+ * "you hold practitioner.manage at no facility", rendered as a
+ * capability refusal, not an error.
+ */
+export interface PractitionerMutationOptions {
+	facilities: { id: string; name: string }[];
 }
 
 /**

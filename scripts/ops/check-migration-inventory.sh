@@ -53,9 +53,13 @@ EXPECTED_SHA256="0012_service_day_wib.sql:618154620aa57c9b044b2a19423ff24358ec05
 # zero grants and every admin route 403'd). 0018 codifies the user/org
 # permission keys (P-11): without it the organization directory 403'd for
 # everyone in production, including super_admin, because the org keys
-# lived only in the dev-only regional seed. Neither is part of the regional release.
-EXPECTED_HOTFIX="packages/db/migrations/0015_queue_ticket_service_date_unique.sql packages/db/migrations/0016_facilities_geo_demo.sql packages/db/migrations/0017_rbac_role_permissions.sql packages/db/migrations/0018_user_org_permissions.sql"
-EXPECTED_HOTFIX_SHA256="0015_queue_ticket_service_date_unique.sql:926e98e136ec0aa86168637576379d84371b77a7dd53b22636cea31fd3558dad 0016_facilities_geo_demo.sql:ccf4dab5587512f482e2e1f10f531a9fb2f210384a9dc7994c30824a282c3206 0017_rbac_role_permissions.sql:a8da97bf87cc2a5449dfa8fadd67ab84b76bbf392e5cc8c4bb2afeb2c8832ce7 0018_user_org_permissions.sql:65423ed282c60e4ee05e58d53460df71df772bc0881e70f7e112a7551a433ee4"
+# lived only in the dev-only regional seed. 0019 codifies the
+# practitioner.read / practitioner.manage keys (P-12): without it the
+# practitioner catalog routes would 403 for every actor for the same
+# reason — the RBAC resolver joins the permissions table, and a key with
+# no row can never be granted. Neither is part of the regional release.
+EXPECTED_HOTFIX="packages/db/migrations/0015_queue_ticket_service_date_unique.sql packages/db/migrations/0016_facilities_geo_demo.sql packages/db/migrations/0017_rbac_role_permissions.sql packages/db/migrations/0018_user_org_permissions.sql packages/db/migrations/0019_practitioner_permissions.sql"
+EXPECTED_HOTFIX_SHA256="0015_queue_ticket_service_date_unique.sql:926e98e136ec0aa86168637576379d84371b77a7dd53b22636cea31fd3558dad 0016_facilities_geo_demo.sql:ccf4dab5587512f482e2e1f10f531a9fb2f210384a9dc7994c30824a282c3206 0017_rbac_role_permissions.sql:a8da97bf87cc2a5449dfa8fadd67ab84b76bbf392e5cc8c4bb2afeb2c8832ce7 0018_user_org_permissions.sql:65423ed282c60e4ee05e58d53460df71df772bc0881e70f7e112a7551a433ee4 0019_practitioner_permissions.sql:7e9cbcdeb6e87673401da8acfa06e14db013cf11ce534186e4ac5d367d7c47fa"
 
 branch='' baseline='' context=''
 while [ $# -gt 0 ]; do

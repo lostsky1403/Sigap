@@ -9,13 +9,14 @@
 		Building2,
 		Bell,
 		Users,
+		Stethoscope,
 		Landmark
 	} from 'lucide-svelte';
 	import Icon from '$lib/ui/Icon.svelte';
 	import type { ComponentType } from 'svelte';
 
 	/**
-	 * The persistent admin sidebar: brand, seven destinations, account.
+	 * The persistent admin sidebar: brand, eight destinations, account.
 	 *
 	 * A real `<aside>` wrapping a real `<nav>` with an accessible name, so
 	 * assistive tech can reach "Menu operasi" as a distinct landmark. The
@@ -29,7 +30,7 @@
 	 *
 	 * `aria-label` on every link is what makes the collapsed rail usable. With
 	 * the label hidden by CSS at 1024px, the visible text is gone, and an
-	 * icon-only link with no accessible name is announced as just "link" — seven
+	 * icon-only link with no accessible name is announced as just "link" — eight
 	 * identical links and no way to tell them apart. The label is therefore on
 	 * every link at every width, not only in the collapsed state.
 	 */
@@ -44,7 +45,8 @@
 		CalendarClock,
 		Building2,
 		Bell,
-		Users
+		Users,
+		Stethoscope
 	};
 </script>
 
@@ -61,8 +63,8 @@
 		<!--
 			Two labelled groups, as the reference draws them. The label is a
 			`<p>` rather than a heading: these are labels within one navigation
-			landmark, and seven headings inside a nav would put seven entries into the
-			document outline for a set of seven links. The link list carries the
+			landmark, and eight headings inside a nav would put eight entries into the
+			document outline for a set of eight links. The link list carries the
 			structure that matters.
 		-->
 		{#each ADMIN_GROUPS as group (group)}
@@ -91,8 +93,8 @@
 							The organization directory is hand-authored rather than
 							appended to ADMIN_DESTINATIONS because the latter was a
 							frozen six-entry contract when this entry was added; it is
-							now a seven-entry contract (P-11 added `Pengguna`) and this
-							entry remains hand-authored, so the nav renders eight links
+							now an eight-entry contract (P-12 added `Praktisi`) and this
+							entry remains hand-authored, so the nav renders nine links
 							in total. See navigation.test.ts.
 
 							"Role-aware" here is the backend's job, not this entry's: the

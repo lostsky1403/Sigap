@@ -110,6 +110,26 @@ const manifest = [
 		methods: { PATCH: ["`/api/v1/admin/queues/${encodeURIComponent(event.params.id ?? '')}/status`"] }
 	},
 	{
+		// P-12: the practitioner catalog proxy. GET forwards the query string
+		// (the `?facility_id=` filter), POST is the create.
+		route: 'admin/practitioners/+server.ts',
+		methods: { GET: ['`/api/v1/admin/practitioners${query}`'], POST: ["'/api/v1/admin/practitioners'"] }
+	},
+	{
+		// P-12: the practitioner MUTATION OPTIONS proxy. GET only — the
+		// options endpoint is a read, and the practitioner mutations keep
+		// their own POST/PATCH handlers on the sibling routes.
+		route: 'admin/practitioners/options/+server.ts',
+		methods: { GET: ["'/api/v1/admin/practitioners/options'"] }
+	},
+	{
+		route: 'admin/practitioners/[id]/+server.ts',
+		methods: {
+			GET: ["`/api/v1/admin/practitioners/${encodeURIComponent(event.params.id ?? '')}`"],
+			PATCH: ["`/api/v1/admin/practitioners/${encodeURIComponent(event.params.id ?? '')}`"]
+		}
+	},
+	{
 		route: 'admin/schedules/+server.ts',
 		methods: { GET: ["'/api/v1/admin/schedules'"], POST: ["'/api/v1/admin/schedules'"] }
 	},
@@ -451,6 +471,7 @@ for (const route of [
 	'admin/notifications/+server.ts',
 	'admin/notifications/summary/+server.ts',
 	'admin/organizations/+server.ts',
+	'admin/practitioners/+server.ts',
 	'admin/queues/+server.ts',
 	'patient/status/+server.ts',
 	'public/facilities/+server.ts',

@@ -151,6 +151,8 @@ func allTestPermissions() []string {
 		"schedule.manage",
 		"notification.read",
 		"notification.manage",
+		"practitioner.read",
+		"practitioner.manage",
 	}
 }
 
@@ -270,18 +272,21 @@ func namedRolePermissions(roleName string) []string {
 			"appointment.read", "appointment.manage",
 			"schedule.read", "schedule.manage",
 			"notification.read", "notification.manage",
+			"practitioner.read", "practitioner.manage",
 		}
 	case "operator":
 		return []string{
 			"queue.generate", "queue.read", "queue.manage", "facility.read",
 			"appointment.read", "appointment.manage", "schedule.read",
 			"notification.read",
+			"practitioner.read",
 		}
 	case "viewer":
 		return []string{
 			"queue.read", "facility.read",
 			"appointment.read", "schedule.read",
 			"notification.read",
+			"practitioner.read",
 		}
 	default:
 		return nil

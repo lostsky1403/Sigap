@@ -55,8 +55,7 @@ var Registry = []Route{
 	{Method: http.MethodPost, Path: "/api/v1/admin/service-units", RequiredPolicy: "schedule.manage"},
 	{Method: http.MethodPatch, Path: "/api/v1/admin/service-units/", Prefix: true, RequiredPolicy: "schedule.manage"},
 	{Method: http.MethodGet, Path: "/api/v1/admin/schedules", RequiredPolicy: "schedule.read"},
-	{Method: http.MethodGet, Path: "/api/v1/admin/schedules/", Prefix: true, RequiredPolicy: "schedule.read"},
-	// Phase 3B5.0: the schedule MUTATION OPTIONS list is matched by the
+	{Method: http.MethodGet, Path: "/api/v1/admin/schedules/", Prefix: true, RequiredPolicy: "schedule.read"},	// Phase 3B5.0: the schedule MUTATION OPTIONS list is matched by the
 	// `schedule.read` prefix rule above. That policy is deliberate, and it is
 	// NOT `schedule.manage`.
 	//
@@ -75,6 +74,18 @@ var Registry = []Route{
 	// TestScheduleOptionsRoutePolicy pins that.
 	{Method: http.MethodPost, Path: "/api/v1/admin/schedules", RequiredPolicy: "schedule.manage"},
 	{Method: http.MethodPatch, Path: "/api/v1/admin/schedules/", Prefix: true, RequiredPolicy: "schedule.manage"},
+	// P-12: practitioner catalog. The read pair mirrors schedule.read
+	// (any actor who can read a schedule can read the name on it); the
+	// manage pair mirrors schedule.manage (only the roles that may create
+	// schedules may edit the catalog those schedules link to).
+	{Method: http.MethodGet, Path: "/api/v1/admin/practitioners", RequiredPolicy: "practitioner.read"},
+	{Method: http.MethodGet, Path: "/api/v1/admin/practitioners/", Prefix: true, RequiredPolicy: "practitioner.read"},
+	// P-12: the practitioner MUTATION OPTIONS list is matched by the
+	// `practitioner.read` prefix rule above, for the same reason as the
+	// schedule-options list (see the note there). No separate entry is
+	// registered for it; TestRegistry_P12Policies pins the policy.
+	{Method: http.MethodPost, Path: "/api/v1/admin/practitioners", RequiredPolicy: "practitioner.manage"},
+	{Method: http.MethodPatch, Path: "/api/v1/admin/practitioners/", Prefix: true, RequiredPolicy: "practitioner.manage"},
 	{Method: http.MethodGet, Path: "/api/v1/admin/appointments", RequiredPolicy: "appointment.read"},
 	{Method: http.MethodPatch, Path: "/api/v1/admin/appointments/", Prefix: true, RequiredPolicy: "appointment.manage"},
 	{Method: http.MethodGet, Path: "/api/v1/admin/notifications", RequiredPolicy: "notification.read"},

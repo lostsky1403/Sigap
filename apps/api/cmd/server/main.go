@@ -109,6 +109,10 @@ func registerAdminRoutes(mux *http.ServeMux, adminH *handler.AdminHandler) {
 	mux.HandleFunc("/api/v1/admin/service-units/", enableCORS(adminH.ServiceUnitsRouter))
 	mux.HandleFunc("/api/v1/admin/schedules", enableCORS(adminH.SchedulesRouter))
 	mux.HandleFunc("/api/v1/admin/schedules/", enableCORS(adminH.SchedulesRouter))
+	// P-12: practitioner catalog. Same one-dispatcher-per-resource
+	// arrangement as every sibling above.
+	mux.HandleFunc("/api/v1/admin/practitioners", enableCORS(adminH.PractitionersRouter))
+	mux.HandleFunc("/api/v1/admin/practitioners/", enableCORS(adminH.PractitionersRouter))
 	mux.HandleFunc("/api/v1/admin/appointments", enableCORS(adminH.AppointmentsRouter))
 	mux.HandleFunc("/api/v1/admin/appointments/", enableCORS(adminH.AppointmentsRouter))
 	mux.HandleFunc("/api/v1/admin/organizations", enableCORS(adminH.OrganizationsRouter))
@@ -127,6 +131,8 @@ func registerAdminRoutes(mux *http.ServeMux, adminH *handler.AdminHandler) {
 		"/api/v1/admin/service-units/",
 		"/api/v1/admin/schedules",
 		"/api/v1/admin/schedules/",
+		"/api/v1/admin/practitioners",
+		"/api/v1/admin/practitioners/",
 		"/api/v1/admin/appointments",
 		"/api/v1/admin/appointments/",
 		"/api/v1/admin/organizations",
