@@ -35,6 +35,7 @@ const DESTINATIONS = [
 	{ href: '/admin/schedules', label: 'Jadwal' },
 	{ href: '/admin/facilities', label: 'Fasilitas' },
 	{ href: '/admin/notifications', label: 'Notifikasi' },
+	{ href: '/admin/users', label: 'Pengguna' },
 	{ href: '/admin/organizations', label: 'Organisasi' }
 ] as const;
 

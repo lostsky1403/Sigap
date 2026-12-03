@@ -5,9 +5,21 @@
 	import AdminPageHeader from '$lib/admin/AdminPageHeader.svelte';
 	import AdminFreshness from '$lib/admin/AdminFreshness.svelte';
 	import AdminStatusBadge, { activeStateIcon } from '$lib/admin/AdminStatusBadge.svelte';
+	import OrganizationEditor from '$lib/admin/OrganizationEditor.svelte';
+	import AdminConfirmDialog from '$lib/admin/AdminConfirmDialog.svelte';
+	import AdminMutationFeedback from '$lib/admin/AdminMutationFeedback.svelte';
 	import ErrorState from '$lib/ui/ErrorState.svelte';
 	import LoadingState from '$lib/ui/LoadingState.svelte';
-	import { getOrganizationOverview, type AdminOrganizationOverview } from '$lib/api/endpoints/admin';
+	import {
+		getOrganizationOverview,
+		updateOrganization,
+		type AdminOrganizationOverview
+	} from '$lib/api/endpoints/admin';
+	import {
+		toOrganizationUpdateRequest,
+		type OrganizationFormValues
+	} from '$lib/admin/organizationForm';
+	import { runAdminMutation } from '$lib/admin/adminMutation';
 	import { formatNumber } from '$lib/domain/format';
 	import { RADIUS } from '$lib/design/tokens';
 	import { getSession, subscribeToSession } from '$lib/stores/session';
@@ -69,6 +81,60 @@
 		}
 	}
 
+	/* ------------------------- P-11: edit ------------------------- */
+
+	/** The edit form state. The overview row doubles as the editor's seed: it carries name, region, and is_active. */
+	let editorOpen = false;
+	let saving = false;
+	let saveError = '';
+	let editorRef: { submit: () => void } | null = null;
+	/** The unedited form values, so an update can send only what changed. */
+	let pristine: OrganizationFormValues = { name: '', region: '', is_active: true };
+
+	function openEdit() {
+		if (!overview) return;
+		pristine = { name: overview.name ?? '', region: overview.region ?? '', is_active: overview.is_active ?? true };
+		saveError = '';
+		editorOpen = true;
+	}
+
+	function closeEditor() {
+		editorOpen = false;
+		saveError = '';
+	}
+
+	async function handleSubmit(values: OrganizationFormValues) {
+		if (!overview) return;
+		saving = true;
+		saveError = '';
+
+		const target = overview;
+		const outcome = await runAdminMutation(
+			() => updateOrganization(id, toOrganizationUpdateRequest(values, pristine)),
+			{
+				subject: target.name,
+				fromLabel: '',
+				toLabel: 'organisasi diperbarui',
+				noun: 'Organisasi',
+				reload: loadOverview
+			},
+			hasSession
+		);
+
+		saving = false;
+
+		if (outcome.ok) {
+			closeEditor();
+			return;
+		}
+
+		// The form keeps its input. Closing on a single refused field would make
+		// the operator retype the name to fix one.
+		if (outcome.failure) {
+			saveError = outcome.failure.message;
+		}
+	}
+
 	function orgStateLabel(active: boolean): string {
 		return active ? 'Aktif' : 'Nonaktif';
 	}
@@ -108,6 +174,17 @@
 	{:else if error !== null}
 		<ErrorState {error} {hasSession} onRetry={() => void loadOverview()} />
 	{:else if overview}
+		<div class="sigap-admin-actions">
+			<button
+				type="button"
+				class="sigap-admin-actions__primary"
+				style:border-radius={RADIUS.control}
+				on:click={openEdit}
+			>
+				Ubah organisasi
+			</button>
+		</div>
+
 		<section class="sigap-org-overview" aria-labelledby="org-overview-name">
 			<div class="sigap-org-overview__head">
 				<div>
@@ -158,11 +235,60 @@
 	{/if}
 </div>
 
+<!-- The edit form. Accessible Dialog, no window.confirm. -->
+{#if overview}
+	<AdminConfirmDialog
+		open={editorOpen}
+		title="Ubah organisasi"
+		description="Perubahan langsung dipakai pada direktori organisasi. Nama organisasi harus unik; tidak ada hapus organisasi."
+		confirmLabel="Simpan"
+		confirmVariant="primary"
+		busy={saving}
+		onCancel={closeEditor}
+		onConfirm={() => editorRef?.submit()}
+	>
+		<OrganizationEditor
+			bind:this={editorRef}
+			hideActions
+			organization={overview}
+			busy={saving}
+			submitError={saveError}
+			onSubmit={handleSubmit}
+			onCancel={closeEditor}
+		/>
+	</AdminConfirmDialog>
+{/if}
+
+<AdminMutationFeedback />
+
 <style>
 	.sigap-admin-page {
 		display: flex;
 		flex-direction: column;
 		gap: var(--sigap-space-5);
+	}
+
+	.sigap-admin-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--sigap-space-2);
+	}
+
+	.sigap-admin-actions__primary {
+		height: var(--sigap-control-admin-comfortable);
+		padding: 0 var(--sigap-space-4);
+		font: inherit;
+		font-size: var(--sigap-type-body);
+		font-weight: 500;
+		color: var(--sigap-surface);
+		background-color: var(--sigap-primary);
+		border: 1px solid var(--sigap-primary);
+		cursor: pointer;
+	}
+
+	.sigap-admin-actions__primary:focus-visible {
+		outline: 2px solid var(--sigap-primary);
+		outline-offset: 2px;
 	}
 
 	.sigap-org-overview {

@@ -67,11 +67,35 @@ const manifest = [
 	},
 	{
 		route: 'admin/organizations/+server.ts',
-		methods: { GET: ['`/api/v1/admin/organizations${query}`'] }
+		methods: {
+			GET: ['`/api/v1/admin/organizations${query}`'],
+			POST: ["'/api/v1/admin/organizations'"]
+		}
 	},
 	{
 		route: 'admin/organizations/[id]/+server.ts',
-		methods: { GET: ["`/api/v1/admin/organizations/${encodeURIComponent(event.params.id ?? '')}`"] }
+		methods: {
+			GET: ["`/api/v1/admin/organizations/${encodeURIComponent(event.params.id ?? '')}`"],
+			PATCH: ["`/api/v1/admin/organizations/${encodeURIComponent(event.params.id ?? '')}`"]
+		}
+	},
+	{
+		route: 'admin/roles/+server.ts',
+		methods: { GET: ["'/api/v1/admin/roles'"] }
+	},
+	{
+		route: 'admin/users/+server.ts',
+		methods: { GET: ['`/api/v1/admin/users${query}`'] }
+	},
+	{
+		route: 'admin/users/[id]/+server.ts',
+		methods: { GET: ["`/api/v1/admin/users/${encodeURIComponent(event.params.id ?? '')}`"] }
+	},
+	{
+		route: 'admin/users/[id]/roles/+server.ts',
+		methods: {
+			PATCH: ["`/api/v1/admin/users/${encodeURIComponent(event.params.id ?? '')}/roles`"]
+		}
 	},
 	{
 		route: 'admin/queues/+server.ts',
@@ -142,7 +166,7 @@ const manifest = [
 assert.deepEqual(
 	discoveredRoutes,
 	manifest.map(({ route }) => route).sort(),
-	'Proxy manifest must cover exactly the 32 API proxy files'
+	'Proxy manifest must cover exactly the 36 API proxy files'
 );
 
 const methodBlock = (source, method) => {

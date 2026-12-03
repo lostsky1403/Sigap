@@ -170,3 +170,34 @@ INSERT INTO role_permissions (role_id, permission_id)
 SELECT r.id, p.id FROM role_ids r CROSS JOIN perm_ids p
 WHERE r.name = 'viewer' AND p.key = 'notification.read'
 ON CONFLICT (role_id, permission_id) DO NOTHING;
+
+-- ---------------------------------------------------------------------------
+-- User/role-management and organization-management permissions (P-11).
+-- Mirrors packages/db/migrations/0018_user_org_permissions.sql, which is
+-- the production source of truth for these keys. Dev parity only: the
+-- migration grants all four to super_admin, and nothing here grants them
+-- to any other role — matching the regional design, where organization.*
+-- belongs to organization_admin (org-scoped) and regional_admin (read
+-- only) via regional_tenancy.sql, not to facility_admin/operator/viewer.
+-- Idempotent; existing rows are NOT modified.
+-- ---------------------------------------------------------------------------
+
+-- New permission keys (insert-if-missing via ON CONFLICT).
+INSERT INTO permissions (key, description) VALUES
+  ('organization.read', 'Read organization directory and non-sensitive operational overview'),
+  ('organization.manage', 'Create/update organizations and their facility membership'),
+  ('user.read', 'View application users and their global role assignments'),
+  ('user.manage', 'Assign and revoke global roles for application users')
+ON CONFLICT (key) DO NOTHING;
+
+-- super_admin gets all four user/org keys.
+WITH role_ids AS (
+  SELECT id, name FROM roles WHERE name IN ('super_admin')
+),
+perm_ids AS (
+  SELECT id, key FROM permissions WHERE key IN ('organization.read', 'organization.manage', 'user.read', 'user.manage')
+)
+INSERT INTO role_permissions (role_id, permission_id)
+SELECT r.id, p.id FROM role_ids r CROSS JOIN perm_ids p
+WHERE r.name = 'super_admin'
+ON CONFLICT (role_id, permission_id) DO NOTHING;

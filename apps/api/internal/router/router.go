@@ -82,6 +82,15 @@ var Registry = []Route{
 	{Method: http.MethodPost, Path: "/api/v1/admin/notifications/", Prefix: true, RequiredPolicy: "notification.manage"},
 	{Method: http.MethodGet, Path: "/api/v1/admin/organizations", RequiredPolicy: "organization.read"},
 	{Method: http.MethodGet, Path: "/api/v1/admin/organizations/", Prefix: true, RequiredPolicy: "organization.read"},
+	// P-11: organization create/update, and the admin user/role directory.
+	// The roles list is the assignable set for the user editor; there is no
+	// create-role endpoint in v1.
+	{Method: http.MethodPost, Path: "/api/v1/admin/organizations", RequiredPolicy: "organization.manage"},
+	{Method: http.MethodPatch, Path: "/api/v1/admin/organizations/", Prefix: true, RequiredPolicy: "organization.manage"},
+	{Method: http.MethodGet, Path: "/api/v1/admin/roles", RequiredPolicy: "user.read"},
+	{Method: http.MethodGet, Path: "/api/v1/admin/users", RequiredPolicy: "user.read"},
+	{Method: http.MethodGet, Path: "/api/v1/admin/users/", Prefix: true, RequiredPolicy: "user.read"},
+	{Method: http.MethodPatch, Path: "/api/v1/admin/users/", Prefix: true, RequiredPolicy: "user.manage"},
 }
 
 // IsAllowListed reports whether a path bypasses authorization.

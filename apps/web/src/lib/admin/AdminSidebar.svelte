@@ -8,13 +8,14 @@
 		CalendarClock,
 		Building2,
 		Bell,
+		Users,
 		Landmark
 	} from 'lucide-svelte';
 	import Icon from '$lib/ui/Icon.svelte';
 	import type { ComponentType } from 'svelte';
 
 	/**
-	 * The persistent admin sidebar: brand, six destinations, account.
+	 * The persistent admin sidebar: brand, seven destinations, account.
 	 *
 	 * A real `<aside>` wrapping a real `<nav>` with an accessible name, so
 	 * assistive tech can reach "Menu operasi" as a distinct landmark. The
@@ -28,7 +29,7 @@
 	 *
 	 * `aria-label` on every link is what makes the collapsed rail usable. With
 	 * the label hidden by CSS at 1024px, the visible text is gone, and an
-	 * icon-only link with no accessible name is announced as just "link" — six
+	 * icon-only link with no accessible name is announced as just "link" — seven
 	 * identical links and no way to tell them apart. The label is therefore on
 	 * every link at every width, not only in the collapsed state.
 	 */
@@ -42,7 +43,8 @@
 		CalendarCheck,
 		CalendarClock,
 		Building2,
-		Bell
+		Bell,
+		Users
 	};
 </script>
 
@@ -59,8 +61,8 @@
 		<!--
 			Two labelled groups, as the reference draws them. The label is a
 			`<p>` rather than a heading: these are labels within one navigation
-			landmark, and six headings inside a nav would put six entries into the
-			document outline for a set of six links. The link list carries the
+			landmark, and seven headings inside a nav would put seven entries into the
+			document outline for a set of seven links. The link list carries the
 			structure that matters.
 		-->
 		{#each ADMIN_GROUPS as group (group)}
@@ -86,9 +88,12 @@
 					{/each}
 					{#if group === 'Konfigurasi'}
 						<!--
-							The seventh destination, the organization directory, is hand-
-							authored rather than appended to ADMIN_DESTINATIONS because the
-							latter is a frozen six-entry contract with its own tests.
+							The organization directory is hand-authored rather than
+							appended to ADMIN_DESTINATIONS because the latter was a
+							frozen six-entry contract when this entry was added; it is
+							now a seven-entry contract (P-11 added `Pengguna`) and this
+							entry remains hand-authored, so the nav renders eight links
+							in total. See navigation.test.ts.
 
 							"Role-aware" here is the backend's job, not this entry's: the
 							link is always present, and whether the directory shows one org,
@@ -215,8 +220,8 @@
 		section eyebrows use, so the two shells share one label treatment rather
 		than inventing a second.
 
-		It is NOT a heading: six headings inside one nav would put six entries
-		into the document outline for a set of six links.
+		It is NOT a heading: seven headings inside one nav would put seven entries
+		into the document outline for a set of seven links.
 	*/
 	.sigap-admin-sidebar__group-label {
 		margin: 0 0 var(--sigap-space-2);
@@ -334,7 +339,7 @@
 		~1024px: the 56px icon rail.
 
 		The visible label is hidden, but `aria-label` on the anchor is not — the
-		accessible name is what keeps six icon-only links distinguishable. Icons
+		accessible name is what keeps seven icon-only links distinguishable. Icons
 		are `aria-hidden` in the Icon wrapper, so hiding the text does not
 		double-announce anything.
 	*/
