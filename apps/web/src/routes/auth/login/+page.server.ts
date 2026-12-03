@@ -36,11 +36,30 @@ export const actions: Actions = {
 			return fail(400, { message: 'Email dan kata sandi wajib diisi.' });
 		}
 
-try {
+		// The return value is load-bearing: when the account has 2FA
+		// enabled, the plugin's after-hook deletes the session it just
+		// created and answers `{ twoFactorRedirect: true,
+		// twoFactorMethods: ["totp"] }` instead of a session. Ignoring
+		// that value used to redirect the user to `/` while holding no
+		// session at all — an MFA-enabled account could not sign in
+		// through this form. Branch to the challenge page instead; the
+		// challenge is finished there, inside its 10-minute window.
+		//
+		// The redirect itself MUST stay outside the try block below:
+		// SvelteKit's `redirect()` works by throwing, and a throw inside
+		// the try would be caught as a sign-in failure.
+		let needsTwoFactor = false;
+		try {
 			// The sveltekitCookies plugin routes the session cookie through
 			// SvelteKit's cookies API, so signInEmail sets it correctly (no manual
-			// Set-Cookie handling).
-			await auth.api.signInEmail({ body: { email, password } });
+			// Set-Cookie handling). The same routing carries the signed
+			// `two_factor` challenge cookie when the account has 2FA enabled.
+			const result = await auth.api.signInEmail({ body: { email, password } });
+			needsTwoFactor =
+				!!result &&
+				typeof result === 'object' &&
+				'twoFactorRedirect' in result &&
+				(result as { twoFactorRedirect?: unknown }).twoFactorRedirect === true;
 		} catch (err) {
 			// Distinguish a genuine credential rejection (401) from an auth-store
 			// outage: telling someone their password is wrong while the service is
@@ -62,6 +81,9 @@ try {
 				return fail(401, { message: 'Email atau kata sandi salah.' });
 			}
 			return fail(503, { message: 'Layanan sedang bermasalah. Silakan coba lagi.' });
+		}
+		if (needsTwoFactor) {
+			redirect(303, `/auth/login/dua-faktor?redirectTo=${encodeURIComponent(redirectTo)}`);
 		}
 		redirect(303, redirectTo);
 	}

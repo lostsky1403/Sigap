@@ -198,6 +198,52 @@ try {
 		check('POST /auth/logout -> 303', r.status === 303, r.status);
 		check('logout redirects to /', r.headers.get('location') === '/', r.headers.get('location'));
 
+		// P-13: the two-factor pages. The settings page requires a session,
+		// so without one it 303s to the sign-in form (never a 500 or a form
+		// that can never succeed); the challenge page renders its code form
+		// (it carries no session of its own), and both actions fail 503
+		// with the store absent.
+		r = await fetch(webUrl + '/auth/keamanan', { redirect: 'manual' });
+		check('GET /auth/keamanan signed-out -> 303', r.status === 303, r.status);
+		check(
+			'GET /auth/keamanan redirects to the sign-in form',
+			(r.headers.get('location') ?? '').startsWith('/auth/login?redirectTo='),
+			r.headers.get('location')
+		);
+
+		r = await fetch(webUrl + '/auth/login/dua-faktor');
+		body = await r.text();
+		check('GET /auth/login/dua-faktor -> 200', r.status === 200, r.status);
+		// The challenge page withholds its form the same way when the auth
+		// store is absent: the outage notice, not a form that can never
+		// succeed (the action below answers 503 in this state).
+		check(
+			'GET /auth/login/dua-faktor renders authConfigured=false (unavailable notice)',
+			body.includes('data-testid="auth-unavailable"'),
+			body.slice(0, 80)
+		);
+		check(
+			'GET /auth/login/dua-faktor withholds the code form when unconfigured',
+			!body.includes('data-testid="totp-form"'),
+			body.slice(0, 80)
+		);
+
+		// The settings page load redirects a signed-out visitor to the
+		// sign-in form, and that redirect also wins the render after the
+		// enable action refuses (503) — so the POST answers 303 to the
+		// sign-in form, which is the correct way out for a signed-out
+		// visitor, not a form that can never succeed.
+		r = await post(webUrl, '/auth/keamanan?/enable', { password: 'whatever' });
+		check('POST /auth/keamanan?/enable signed-out -> 303', r.status === 303, r.status);
+		check(
+			'POST /auth/keamanan?/enable redirects to the sign-in form',
+			(r.headers.get('location') ?? '').startsWith('/auth/login?redirectTo='),
+			r.headers.get('location')
+		);
+
+		r = await post(webUrl, '/auth/login/dua-faktor', { method: 'totp', code: '123456' });
+		check('POST /auth/login/dua-faktor unconfigured -> 503', r.status === 503, r.status);
+
 		await stopApp(child);
 	}
 
@@ -223,6 +269,17 @@ try {
 		check(
 			'GET /auth/login with DB-wired placeholder does NOT render unavailable notice',
 			!body.includes('data-testid="auth-unavailable"'),
+			body.slice(0, 80)
+		);
+
+		// P-13: the challenge page renders its code form once auth is
+		// configured (it carries no session of its own, so no redirect).
+		r = await fetch(webUrl + '/auth/login/dua-faktor');
+		body = await r.text();
+		check('GET /auth/login/dua-faktor (DB-wired) -> 200', r.status === 200, r.status);
+		check(
+			'GET /auth/login/dua-faktor renders the authenticator-code form',
+			body.includes('data-testid="totp-form"'),
 			body.slice(0, 80)
 		);
 
