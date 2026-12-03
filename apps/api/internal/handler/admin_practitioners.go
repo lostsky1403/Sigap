@@ -547,13 +547,20 @@ func (h *AdminHandler) UpdatePractitioner(w http.ResponseWriter, r *http.Request
 	}
 
 	setClauses = append(setClauses, "updated_at = NOW()")
-	query := fmt.Sprintf("UPDATE practitioners SET %s WHERE id = $%d RETURNING id, facility_id, display_name, role, is_active, created_at, updated_at",
-		strings.Join(setClauses, ", "), argIdx)
+	// Build the WHERE clause BEFORE the RETURNING list: appending the
+	// scope filter after RETURNING would splice it into the returned
+	// column list ("updated_at AND facility_id = ANY(...)") and Postgres
+	// rejects the timestamp as an AND operand (42804). This bit P-12's
+	// TestPractitioners_ScheduleLink: a facility-scoped deactivate 500'd
+	// while the unrestricted (super_admin) path stayed green.
+	where := fmt.Sprintf("id = $%d", argIdx)
 	args = append(args, id)
 	if !scope.Unrestricted {
-		query += fmt.Sprintf(" AND facility_id = ANY($%d)", argIdx+1)
+		where += fmt.Sprintf(" AND facility_id = ANY($%d)", argIdx+1)
 		args = append(args, scope.IDs)
 	}
+	query := fmt.Sprintf("UPDATE practitioners SET %s WHERE %s RETURNING id, facility_id, display_name, role, is_active, created_at, updated_at",
+		strings.Join(setClauses, ", "), where)
 
 	var p practitionerResponse
 	err := h.pool.QueryRow(ctx, query, args...).Scan(

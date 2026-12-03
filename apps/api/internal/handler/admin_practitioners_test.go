@@ -102,8 +102,13 @@ func p12FacilityAdmin(t *testing.T, pool *pgxpool.Pool, subject, facilityID stri
 func p12AuditCount(t *testing.T, pool *pgxpool.Pool, action, resourceID string) int {
 	t.Helper()
 	var n int
+	// Count only successful mutations: the handler also audits error
+	// paths (validation, "no fields", not found) with the same resource
+	// id, by design for forensics. Same precedent as P-11
+	// (admin_users_test.go filters metadata->>'status').
 	if err := pool.QueryRow(context.Background(),
-		`SELECT count(*) FROM audit_events WHERE action = $1 AND resource_id = $2`,
+		`SELECT count(*) FROM audit_events WHERE action = $1 AND resource_id = $2
+		  AND metadata ->> 'status' = 'ok'`,
 		action, resourceID).Scan(&n); err != nil {
 		t.Fatalf("query audit %s: %v", action, err)
 	}
@@ -200,7 +205,7 @@ func TestPractitioners_CRUD(t *testing.T) {
 		t.Fatalf("practitioner row after DELETE attempt: count=%d err=%v", stillThere, err)
 	}
 
-	// Audit: exactly one event per mutation.
+	// Audit: exactly one successful event per mutation.
 	if n := p12AuditCount(t, pool, "practitioner.created", created.ID); n != 1 {
 		t.Fatalf("created audit events=%d want 1", n)
 	}
