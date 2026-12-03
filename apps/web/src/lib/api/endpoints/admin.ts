@@ -2,6 +2,7 @@ import { apiFetch, apiFetchList, type ApiResult } from '../client';
 import type {
 	AdminAppointment,
 	AdminFacility,
+	AdminPractitioner,
 	AdminQueueTicket,
 	AdminSchedule,
 	AdminServiceUnit,
@@ -9,6 +10,7 @@ import type {
 	FacilityDeactivateResult,
 	NotificationOutboxRow,
 	NotificationSummary,
+	PractitionerMutationOptions,
 	QueueStatus,
 	ScheduleMutationOptions,
 	StatusUpdateResult
@@ -398,6 +400,99 @@ export function createServiceUnit(
 	});
 }
 
+/* ---------------------------- practitioners ----------------------------- */
+
+/**
+ * One row of the practitioner catalog (P-12).
+ *
+ * The list is already the authorized view: `ListPractitioners` narrows to
+ * the facilities where the caller holds `practitioner.read`, and carries
+ * both active and inactive rows (see `AdminPractitioner` — a deactivated
+ * practitioner still names the schedules they practiced). An optional
+ * `facility_id` narrows to one facility; an out-of-scope value narrows to
+ * nothing, never an error.
+ */
+export interface ListPractitionersOptions {
+	facility_id?: string;
+	signal?: AbortSignal;
+}
+
+export function listPractitioners(
+	options: ListPractitionersOptions = {}
+): Promise<ApiResult<AdminPractitioner[]>> {
+	return apiFetchList<AdminPractitioner>('/api/v1/admin/practitioners', {
+		signal: options.signal,
+		query: { facility_id: options.facility_id }
+	});
+}
+
+export function getPractitioner(
+	id: string,
+	signal?: AbortSignal
+): Promise<ApiResult<AdminPractitioner>> {
+	return apiFetch<AdminPractitioner>(
+		`/api/v1/admin/practitioners/${encodeURIComponent(id)}`,
+		{ signal }
+	);
+}
+
+/**
+ * The practitioner create/update body, matching
+ * `CreatePractitionerRequest` / `UpdatePractitionerRequest` in
+ * admin_practitioners.go field for field.
+ *
+ * `facility_id` travels in the BODY, not the path — the handler checks
+ * `practitioner.manage` AT that specific facility, mirroring service
+ * units. `is_active` is only ever sent on update; creation always starts
+ * active. There is deliberately no field for NIK, STR, address, or
+ * personal phone: the catalog stores no sensitive PII.
+ */
+export interface PractitionerInput {
+	facility_id: string;
+	display_name: string;
+	role?: string;
+}
+
+export function createPractitioner(
+	input: PractitionerInput,
+	signal?: AbortSignal
+): Promise<ApiResult<AdminPractitioner>> {
+	return apiFetch<AdminPractitioner>('/api/v1/admin/practitioners', {
+		method: 'POST',
+		body: input,
+		signal
+	});
+}
+
+export function updatePractitioner(
+	id: string,
+	// `role: null` is the explicit clear: an absent key leaves the old
+	// role in place, so the builder needs a way to say "no role".
+	input: Omit<Partial<PractitionerInput>, 'role'> & { role?: string | null; is_active?: boolean },
+	signal?: AbortSignal
+): Promise<ApiResult<AdminPractitioner>> {
+	return apiFetch<AdminPractitioner>(
+		`/api/v1/admin/practitioners/${encodeURIComponent(id)}`,
+		{ method: 'PATCH', body: input, signal }
+	);
+}
+
+/**
+ * The practitioner mutation-options list (P-12).
+ *
+ * The same contract as `getScheduleMutationOptions`: an empty
+ * `facilities` array is a SUCCESSFUL response meaning "you may manage
+ * practitioners at no facility" — not a 403 and not an error. The
+ * editor renders a capability refusal from it. ADVISORY ONLY: the
+ * mutation endpoints re-derive authorization from the submitted
+ * facility on every call.
+ */
+export function getPractitionerMutationOptions(
+	signal?: AbortSignal
+): Promise<ApiResult<PractitionerMutationOptions>> {
+	return apiFetch<PractitionerMutationOptions>('/api/v1/admin/practitioners/options', { signal });
+}
+
 /* ------------------------------- schedules ------------------------------ */
 
 export function listSchedules(signal?: AbortSignal): Promise<ApiResult<AdminSchedule[]>> {
@@ -446,31 +541,38 @@ export function getScheduleMutationOptions(
 /**
  * The schedule create/update body.
  *
- * `practitioner_id` IS DELIBERATELY ABSENT, and its absence is enforced by the
- * type system rather than by a test. The backend accepts the field
- * (`CreateScheduleRequest.PractitionerID` is `string` with `omitempty`), so a
- * body that carried it would be accepted, persisted, and silently attach a real
- * schedule row to a practitioner. That is exactly the surface this phase must
- * not create:
+ * `practitioner_id` is OPTIONAL and NULLABLE, and that is the P-12
+ * contract this phase establishes. Before P-12 it was DELIBERATELY
+ * ABSENT from this type: there was no practitioner catalog, no UI, and
+ * no E2E, so any value would have been unfalsifiable — a body carrying it
+ * would have been accepted, persisted, and silently attached a real
+ * schedule row to a practitioner no human could check. The phase this
+ * comment waited for is now here: the catalog (`/admin/practitioners`),
+ * the editor select, and the tests below exist, so the key may be
+ * carried — but ONLY from the offered catalog, never typed in, and only
+ * when the catalog actually names someone.
  *
- *   - SIGAP has no practitioner UI, no practitioner directory, and no
- *     practitioner E2E. There is nothing for a human to check a name against,
- *     so any value here would be unfalsifiable.
- *   - The column is nullable (`NULLIF($2, '')::uuid` on create, and update can
- *     set it to NULL), so OMITTING it leaves the row's practitioner untouched
- *     on update and NULL on create. Sending `""`, `null`, or the row's current
- *     value would each be a different, wrong behaviour.
+ * The wire rules, which the tests in `admin.scheduleBody.test.ts` pin:
  *
- * So the key is not merely unset by convention: it is absent from the type, so
- * the editor that builds this body has nothing to pass it through, and there is
- * no form field anywhere that produces one. A test additionally asserts the
- * SERIALIZED body lacks the key — a type alone would not catch a
- * `...(rest as any)` spread, and the requirement is about what goes on the
- * wire, not about what the compiler allows.
+ *   - Create with a practitioner chosen: the key is present with that id.
+ *   - Create with no practitioner (empty catalog, or "Tanpa praktisi"):
+ *     the key is ABSENT — not null, not "". The server treats an absent
+ *     key as NULL on create, and an explicit "" on update as "unlink",
+ *     so the two spellings mean different things and must not be
+ *     conflated.
+ *   - Update: the key is always present (possibly ""), because an update
+ *     that omits it would silently keep a practitioner the operator just
+ *     cleared in the form.
+ *
+ * `toScheduleRequest` in `scheduleForm.ts` is the single place that
+ * builds this body, so no other call site can put a different value on
+ * the wire.
  */
 export interface ScheduleInput {
 	facility_id: string;
 	service_unit_id: string;
+	/** The practitioner on this schedule, when one is named. Absent means "none". */
+	practitioner_id?: string | null;
 	/** YYYY-MM-DD */
 	schedule_date: string;
 	/** HH:MM or HH:MM:SS */

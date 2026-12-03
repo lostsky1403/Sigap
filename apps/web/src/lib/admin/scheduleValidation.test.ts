@@ -73,6 +73,8 @@ function validForm(overrides: Partial<ScheduleFormValues> = {}): ScheduleFormVal
 	return {
 		facility_id: '00000000-0000-0000-0000-00000000d000',
 		service_unit_id: '00000000-0000-0000-0000-0000000000a1',
+		// P-12: no practitioner chosen — the form always carries the key.
+		practitioner_id: '',
 		schedule_date: '2026-09-30',
 		// 09:00-12:00 is 180 minutes, divisible by 30, 60, 90, and 180.
 		start_time: '09:00',

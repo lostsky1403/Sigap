@@ -55,6 +55,15 @@ func TestMatch(t *testing.T) {
 		{http.MethodGet, "/api/v1/admin/schedules/550e8400-e29b-41d4-a716-446655440000", true},
 		{http.MethodPost, "/api/v1/admin/schedules", true},
 		{http.MethodPatch, "/api/v1/admin/schedules/550e8400-e29b-41d4-a716-446655440000", true},
+		// P-12: practitioner catalog. A route on the mux but not in the
+		// Registry is answered 401 by DenyByDefault (P-03), so these are
+		// pinned here, with their policies in TestRegistry_P12Policies.
+		{http.MethodGet, "/api/v1/admin/practitioners", true},
+		{http.MethodGet, "/api/v1/admin/practitioners/options", true},
+		{http.MethodGet, "/api/v1/admin/practitioners/550e8400-e29b-41d4-a716-446655440000", true},
+		{http.MethodPost, "/api/v1/admin/practitioners", true},
+		{http.MethodPatch, "/api/v1/admin/practitioners/550e8400-e29b-41d4-a716-446655440000", true},
+		{http.MethodDelete, "/api/v1/admin/practitioners/550e8400-e29b-41d4-a716-446655440000", false}, // no DELETE in v1
 		{http.MethodGet, "/api/v1/admin/appointments", true},
 		{http.MethodPatch, "/api/v1/admin/appointments/550e8400-e29b-41d4-a716-446655440000/status", true},
 		// P-11: the admin user/role directory, the role list, and the
@@ -91,6 +100,36 @@ func TestRegistry_P11Policies(t *testing.T) {
 		{http.MethodPost, "/api/v1/admin/organizations", "organization.manage"},
 		{http.MethodPatch, "/api/v1/admin/organizations/550e8400-e29b-41d4-a716-446655440000", "organization.manage"},
 		{http.MethodGet, "/api/v1/admin/organizations", "organization.read"},
+	}
+	for _, c := range cases {
+		rt, ok := Match(c.method, c.path)
+		if !ok {
+			t.Errorf("Match(%s,%s) not found", c.method, c.path)
+			continue
+		}
+		if rt.RequiredPolicy != c.policy {
+			t.Errorf("Match(%s,%s) policy=%q want %q", c.method, c.path, rt.RequiredPolicy, c.policy)
+		}
+	}
+}
+
+// TestRegistry_P12Policies pins the authorization policy of every P-12
+// practitioner route. The read pair mirrors schedule.read and the manage
+// pair mirrors schedule.manage (migration 0019 grants the same sets),
+// so a wrong policy here would either hide schedule names from a reader
+// or let a reader edit the catalog.
+func TestRegistry_P12Policies(t *testing.T) {
+	cases := []struct {
+		method, path, policy string
+	}{
+		{http.MethodGet, "/api/v1/admin/practitioners", "practitioner.read"},
+		// The mutation-options list is matched by the practitioner.read
+		// prefix rule above, deliberately — see the schedule-options note
+		// in router.go. No separate entry is registered for it.
+		{http.MethodGet, "/api/v1/admin/practitioners/options", "practitioner.read"},
+		{http.MethodGet, "/api/v1/admin/practitioners/550e8400-e29b-41d4-a716-446655440000", "practitioner.read"},
+		{http.MethodPost, "/api/v1/admin/practitioners", "practitioner.manage"},
+		{http.MethodPatch, "/api/v1/admin/practitioners/550e8400-e29b-41d4-a716-446655440000", "practitioner.manage"},
 	}
 	for _, c := range cases {
 		rt, ok := Match(c.method, c.path)

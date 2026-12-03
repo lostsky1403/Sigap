@@ -29,7 +29,7 @@
 	 * reader announces the page without naming it.
 	 *
 	 * Deriving it from ADMIN_DESTINATIONS rather than hardcoding six strings
-	 * means a renamed destination renames its title too, and a seventh admin
+	 * means a renamed destination renames its title too, and an eighth admin
 	 * page gets one for free.
 	 */
 	$: currentAdminTitle =

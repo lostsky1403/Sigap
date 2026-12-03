@@ -84,11 +84,15 @@ describe('joins', () => {
 		const table = new Map([
 			['d1', { full_name: 'dr. Anita' }],
 			['d2', { name: 'dr. Budi' }],
-			['d3', {}]
+			['d3', { display_name: 'dr. Cici' }],
+			['d4', {}]
 		]);
 		expect(practitionerName(table, 'd1')).toBe('dr. Anita');
 		expect(practitionerName(table, 'd2')).toBe('dr. Budi');
-		expect(practitionerName(table, 'd3')).toBe(UNRESOLVED);
+		// P-12: the practitioner catalog carries `display_name`, so the
+		// join must resolve it too.
+		expect(practitionerName(table, 'd3')).toBe('dr. Cici');
+		expect(practitionerName(table, 'd4')).toBe(UNRESOLVED);
 	});
 
 	it('indexes rows and skips those without a usable id', () => {

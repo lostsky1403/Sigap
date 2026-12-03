@@ -34,6 +34,15 @@ export const CAPACITY_MAX = 100;
 export interface ScheduleFormValues {
 	facility_id: string;
 	service_unit_id: string;
+	/**
+	 * The selected practitioner id, or '' for "no practitioner".
+	 *
+	 * P-12: the value comes ONLY from the offered catalog (active
+	 * practitioners of the selected facility, plus the row's current
+	 * practitioner when editing). It is never typed in, so a value here
+	 * is always a name a human could check.
+	 */
+	practitioner_id: string;
 	/** YYYY-MM-DD */
 	schedule_date: string;
 	/** HH:MM or HH:MM:SS */
@@ -116,8 +125,19 @@ export function isIsoDate(value: string): boolean {
  * Every message is the Go handler's own wording. The ordering follows the
  * handler's, so an operator reading both sees the same checks in the same
  * sequence.
+ *
+ * `offeredPractitionerIds` are the practitioner ids the editor may offer
+ * for the selected facility (active practitioners there, plus the row's
+ * current practitioner when editing). A chosen id outside that set is
+ * rejected here rather than after a round trip: the server would refuse
+ * it with 400, and the operator would lose nothing by being told first.
+ * An empty set with no practitioner chosen is valid — a schedule without
+ * a practitioner is legal.
  */
-export function validateScheduleForm(values: ScheduleFormValues): ScheduleFormErrors {
+export function validateScheduleForm(
+	values: ScheduleFormValues,
+	offeredPractitionerIds: readonly string[] = []
+): ScheduleFormErrors {
 	const errors: ScheduleFormErrors = {};
 
 	if (values.facility_id.trim() === '') {
@@ -126,6 +146,13 @@ export function validateScheduleForm(values: ScheduleFormValues): ScheduleFormEr
 
 	if (values.service_unit_id.trim() === '') {
 		errors.service_unit_id = 'Pilih unit layanan.';
+	}
+
+	if (
+		values.practitioner_id.trim() !== '' &&
+		!offeredPractitionerIds.includes(values.practitioner_id)
+	) {
+		errors.practitioner_id = 'Praktisi tidak tersedia di fasilitas ini.';
 	}
 
 	if (values.schedule_date.trim() === '') {
@@ -181,33 +208,52 @@ export function validateScheduleForm(values: ScheduleFormValues): ScheduleFormEr
 }
 
 /** True when the form is clean enough to submit. */
-export function isScheduleFormValid(values: ScheduleFormValues): boolean {
-	return Object.keys(validateScheduleForm(values)).length === 0;
+export function isScheduleFormValid(
+	values: ScheduleFormValues,
+	offeredPractitionerIds: readonly string[] = []
+): boolean {
+	return Object.keys(validateScheduleForm(values, offeredPractitionerIds)).length === 0;
 }
 
 /**
  * Builds the request body from validated form values.
  *
- * `practitioner_id` is ABSENT BY CONSTRUCTION: it is not a property of this
- * return type, and it is not derived from anywhere. There is no code path from
- * these values to that key, which is the property the requirement actually asks
- * for — not "we remembered not to set it".
+ * `practitioner_id` follows the P-12 wire rules (see `ScheduleInput` in
+ * `endpoints/admin.ts`): present with the chosen id when one is chosen;
+ * ABSENT on create when none is chosen (the server treats an absent key
+ * as NULL); present as "" on update when the operator cleared it, so the
+ * update actually unlinks instead of silently keeping the old
+ * practitioner. `includeEmptyPractitioner` selects the update spelling
+ * and is true exactly when an existing row is being edited.
  *
  * Numbers are converted here rather than in the component so the values that
  * reach JSON are the ones the validation just approved. A form that validates
  * "30" and sends `"30"` would be refused by Go's int decode with a message
  * about JSON format rather than about the slot.
  */
-export function toScheduleRequest(values: ScheduleFormValues): {
+export function toScheduleRequest(
+	values: ScheduleFormValues,
+	options: { includeEmptyPractitioner?: boolean } = {}
+): {
 	facility_id: string;
 	service_unit_id: string;
+	practitioner_id?: string;
 	schedule_date: string;
 	start_time: string;
 	end_time: string;
 	slot_minutes: number;
 	capacity_per_slot: number;
 } {
-	return {
+	const body: {
+		facility_id: string;
+		service_unit_id: string;
+		practitioner_id?: string;
+		schedule_date: string;
+		start_time: string;
+		end_time: string;
+		slot_minutes: number;
+		capacity_per_slot: number;
+	} = {
 		facility_id: values.facility_id,
 		service_unit_id: values.service_unit_id,
 		schedule_date: values.schedule_date,
@@ -216,4 +262,10 @@ export function toScheduleRequest(values: ScheduleFormValues): {
 		slot_minutes: Number(values.slot_minutes),
 		capacity_per_slot: Number(values.capacity_per_slot)
 	};
+	if (values.practitioner_id.trim() !== '') {
+		body.practitioner_id = values.practitioner_id;
+	} else if (options.includeEmptyPractitioner) {
+		body.practitioner_id = '';
+	}
+	return body;
 }

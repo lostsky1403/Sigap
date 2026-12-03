@@ -16,11 +16,12 @@
 		createSchedule,
 		getScheduleMutationOptions,
 		listFacilities,
+		listPractitioners,
 		listSchedules,
 		listServiceUnits,
 		updateSchedule
 	} from '$lib/api/endpoints/admin';
-	import { indexBy, facilityName, serviceUnitName } from '$lib/domain/joins';
+	import { indexBy, facilityName, practitionerName, serviceUnitName } from '$lib/domain/joins';
 	import { formatClockTime, formatDate } from '$lib/domain/format';
 	import { isEmptyScope, ORDINARY_EMPTY_DESCRIPTION } from '$lib/admin/readState';
 	import { runAdminMutation } from '$lib/admin/adminMutation';
@@ -29,6 +30,7 @@
 	import type { ApiError } from '$lib/api/errors';
 	import type {
 		AdminFacility,
+		AdminPractitioner,
 		AdminSchedule,
 		AdminServiceUnit,
 		ScheduleMutationOptions
@@ -41,19 +43,21 @@
 	 * convenience.
 	 *
 	 * The pre-3B4 page had a create/edit dialog with a free-text "ID Dokter"
-	 * field. That is the exact thing the phase forbids: there is no practitioner
-	 * catalog in the API to validate the id against, no practitioner name to
-	 * resolve it to, and a schedule whose practitioner is a typed-in string is a
-	 * record the system cannot reason about. This page therefore displays NO
-	 * practitioner field at all — not a name (invented), not an id (a raw UUID),
-	 * not a free-text box (fabrication waiting to happen).
+	 * field. That is the exact thing the phase forbids: there was no
+	 * practitioner catalog in the API to validate the id against, no
+	 * practitioner name to resolve it to, and a schedule whose practitioner
+	 * is a typed-in string is a record the system cannot reason about.
 	 *
-	 * Facility and service resolve through the join helpers, so a reference that
-	 * is null, missing, or out of scope renders as "-".
+	 * P-12 adds the catalog, so the practitioner column below is a NAME
+	 * resolved through the same join helpers as facility and service — a
+	 * reference that is null, missing, or out of scope renders as "-",
+	 * never a raw UUID and never an invented name.
 	 */
 	let schedules: AdminSchedule[] = [];
 	let facilities: AdminFacility[] = [];
 	let units: AdminServiceUnit[] = [];
+	let practitioners: AdminPractitioner[] = [];
+	let practitionersLoading = true;
 	let loading = true;
 	let error: ApiError | null = null;
 	/*
@@ -99,10 +103,11 @@
 			hasSession = session.hasSession;
 		});
 
-		const [scheduleResult, facilityResult, unitResult] = await Promise.all([
+		const [scheduleResult, facilityResult, unitResult, practitionerResult] = await Promise.all([
 			listSchedules(),
 			listFacilities(),
-			listServiceUnits()
+			listServiceUnits(),
+			listPractitioners()
 		]);
 
 		// The affordance read is issued alongside the three, not after them: it
@@ -128,11 +133,16 @@
 		if (unitResult.ok) {
 			units = unitResult.data;
 		}
+		if (practitionerResult.ok) {
+			practitioners = practitionerResult.data;
+		}
+		practitionersLoading = false;
 		loading = false;
 	});
 
 	$: facilityIndex = indexBy(facilities, (facility) => facility.id);
 	$: unitIndex = indexBy(units, (unit) => unit.id);
+	$: practitionerIndex = indexBy(practitioners, (practitioner) => practitioner.id);
 
 	$: filtered = schedules.filter((schedule) => {
 		if (facilityFilter && schedule.facility_id !== facilityFilter) return false;
@@ -147,6 +157,16 @@
 	 */
 	function serviceLabel(schedule: AdminSchedule): string {
 		return serviceUnitName(unitIndex, schedule.service_unit_id);
+	}
+
+	/**
+	 * The practitioner's name, or "-" when the schedule names no one or
+	 * the person is out of scope. The zero-UUID sentinel the Go list uses
+	 * for a NULL practitioner is not in the index, so it lands on "-"
+	 * here too.
+	 */
+	function practitionerLabel(schedule: AdminSchedule): string {
+		return practitionerName(practitionerIndex, schedule.practitioner_id);
 	}
 
 	/* ------------------------- T-3B5-03 mutations ------------------------- */
@@ -266,9 +286,11 @@
 	}
 
 	/**
-	 * Submit. The body comes from `toScheduleRequest`, whose return type has no
-	 * `practitioner_id` — so this call site cannot put one on the wire even by
-	 * accident, and the request-body test asserts the serialized JSON lacks it.
+	 * Submit. The body comes from `toScheduleRequest`, built by the editor
+	 * from the offered catalog: a chosen practitioner travels as
+	 * `practitioner_id`, and a schedule with no practitioner carries no
+	 * such key on create (or "" on update, to unlink). The request-body
+	 * test asserts the serialized JSON follows those rules.
 	 */
 	async function handleSubmit(
 		body: ReturnType<typeof toScheduleRequest>,
@@ -426,6 +448,7 @@
 					{ label: 'Waktu' },
 					{ label: 'Fasilitas', secondary: true },
 					{ label: 'Layanan', secondary: true },
+					{ label: 'Praktisi', secondary: true },
 					{ label: 'Slot' },
 					{ label: 'Kapasitas' },
 					{ label: 'Status' },
@@ -442,6 +465,7 @@
 							{facilityName(facilityIndex, schedule.facility_id)}
 						</td>
 						<td class="sigap-table-col-secondary">{serviceLabel(schedule)}</td>
+						<td class="sigap-table-col-secondary">{practitionerLabel(schedule)}</td>
 						<td class="sigap-schedule-row__num">{schedule.slot_minutes} mnt</td>
 						<td class="sigap-schedule-row__num">{schedule.capacity_per_slot}</td>
 						<td>
@@ -521,6 +545,8 @@
 		hideActions
 		options={mutationOptions}
 		{optionsLoading}
+		{practitioners}
+		{practitionersLoading}
 		{editing}
 		busy={saving}
 		submitError={saveError}

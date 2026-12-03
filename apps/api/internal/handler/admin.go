@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -2084,6 +2085,22 @@ func (h *AdminHandler) CreateSchedule(w http.ResponseWriter, r *http.Request) {
 		h.logScheduleAccess(r, actor, "schedule.created", "forbidden", decision.Reason)
 		return
 	}
+	// P-12: a linked practitioner must exist, be active, and belong to
+	// this schedule's own facility. A practitioner from another facility
+	// is refused here, not at read time — otherwise a schedule would be
+	// created naming a person its own facility cannot see.
+	if req.PractitionerID != "" {
+		if err := h.validatePractitionerForFacility(ctx, req.PractitionerID, facilityID); err != nil {
+			if errors.Is(err, errPractitionerNotLinked) {
+				writeError(w, http.StatusBadRequest, err.Error())
+				h.logScheduleAccess(r, actor, "schedule.created", "validation_error", err.Error())
+				return
+			}
+			writeError(w, http.StatusInternalServerError, "Gagal membuat jadwal.")
+			h.logScheduleAccess(r, actor, "schedule.created", "error", err.Error())
+			return
+		}
+	}
 
 	var id string
 	err := h.pool.QueryRow(ctx,
@@ -2104,7 +2121,13 @@ func (h *AdminHandler) CreateSchedule(w http.ResponseWriter, r *http.Request) {
 		"success": true,
 		"data":    map[string]string{"id": id},
 	})
-	h.logScheduleAccess(r, actor, "schedule.created", "ok", id)
+	// The audit event for a link carries the practitioner, so one event
+	// answers both "schedule created" and "schedule linked to X".
+	detail := id
+	if req.PractitionerID != "" {
+		detail = id + " practitioner_id=" + req.PractitionerID
+	}
+	h.logScheduleAccess(r, actor, "schedule.created", "ok", detail)
 }
 
 // UpdateSchedule handles PATCH /api/v1/admin/schedules/{id}.
@@ -2263,6 +2286,46 @@ func (h *AdminHandler) UpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// P-12: a linked practitioner must exist, be active, and belong to
+	// the schedule's EFFECTIVE facility — the re-parenting target when
+	// facility_id is supplied, otherwise the stored facility. The
+	// effective facility is resolved first so a link can never be
+	// validated against the old facility while the row moves to a new
+	// one.
+	if req.PractitionerID != nil && *req.PractitionerID != "" {
+		var effectiveFacilityID uuid.UUID
+		if req.FacilityID != nil {
+			effectiveFacilityID, _ = uuid.Parse(*req.FacilityID)
+		} else if storedFacilityID != nil {
+			effectiveFacilityID = *storedFacilityID
+		} else {
+			var stored uuid.UUID
+			err := h.pool.QueryRow(ctx,
+				`SELECT facility_id FROM practitioner_schedules WHERE id = $1`, id).Scan(&stored)
+			if err != nil {
+				if err == pgx.ErrNoRows {
+					writeError(w, http.StatusNotFound, "Jadwal tidak ditemukan.")
+					h.logScheduleAccess(r, actor, "schedule.updated", "not_found", id)
+					return
+				}
+				writeError(w, http.StatusInternalServerError, "Gagal mengambil jadwal.")
+				h.logScheduleAccess(r, actor, "schedule.updated", "error", err.Error())
+				return
+			}
+			effectiveFacilityID = stored
+		}
+		if err := h.validatePractitionerForFacility(ctx, *req.PractitionerID, effectiveFacilityID); err != nil {
+			if errors.Is(err, errPractitionerNotLinked) {
+				writeError(w, http.StatusBadRequest, err.Error())
+				h.logScheduleAccess(r, actor, "schedule.updated", "validation_error", err.Error())
+				return
+			}
+			writeError(w, http.StatusInternalServerError, "Gagal mengupdate jadwal.")
+			h.logScheduleAccess(r, actor, "schedule.updated", "error", err.Error())
+			return
+		}
+	}
+
 	if !scope.Unrestricted {
 		query += fmt.Sprintf(" AND facility_id = ANY($%d)", argIdx+1)
 		args = append(args, scope.IDs)
@@ -2284,7 +2347,17 @@ func (h *AdminHandler) UpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		"success": true,
 		"data":    map[string]string{"id": id},
 	})
-	h.logScheduleAccess(r, actor, "schedule.updated", "ok", id)
+	// The audit event for a link change names it, so one event answers
+	// both "schedule updated" and "schedule linked to / unlinked from X".
+	detail := id
+	if req.PractitionerID != nil {
+		if *req.PractitionerID == "" {
+			detail = id + " practitioner_unlinked"
+		} else {
+			detail = id + " practitioner_id=" + *req.PractitionerID
+		}
+	}
+	h.logScheduleAccess(r, actor, "schedule.updated", "ok", detail)
 }
 
 // SchedulesRouter dispatches practitioner schedule admin requests by method and path suffix.

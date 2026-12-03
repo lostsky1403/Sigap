@@ -27,7 +27,7 @@ const RAIL = { width: 1024, height: 768 };
 /** Real round trips against a local API; the default timeout is too tight. */
 const SETTLE = { timeout: 15_000 };
 
-/** The six frozen destinations, in sidebar order. */
+/** The destinations, in sidebar order: the eight frozen contract destinations plus the hand-authored Organisasi entry. */
 const DESTINATIONS = [
 	{ href: '/admin', label: 'Ringkasan' },
 	{ href: '/admin/queues', label: 'Antrean' },
@@ -36,6 +36,7 @@ const DESTINATIONS = [
 	{ href: '/admin/facilities', label: 'Fasilitas' },
 	{ href: '/admin/notifications', label: 'Notifikasi' },
 	{ href: '/admin/users', label: 'Pengguna' },
+	{ href: '/admin/practitioners', label: 'Praktisi' },
 	{ href: '/admin/organizations', label: 'Organisasi' }
 ] as const;
 
@@ -140,8 +141,10 @@ test.describe('the admin shell', () => {
 		test(`${destination.href} is reachable and marks itself current`, async ({ page }) => {
 			await gotoAdmin(page, destination.href);
 
-			// All seven destinations exist, with their frozen labels.
-			await expect(adminNav(page).getByRole('link')).toHaveCount(7);
+			// All eight contract destinations exist, with their frozen labels.
+			// The ninth rendered link is the hand-authored Organisasi entry,
+			// which is in DESTINATIONS but outside the contract.
+			await expect(adminNav(page).getByRole('link')).toHaveCount(9);
 			await expect(
 				adminNav(page).getByRole('link', { name: destination.label })
 			).toBeVisible();

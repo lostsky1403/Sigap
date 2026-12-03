@@ -15,10 +15,11 @@
 	import {
 		listAppointments,
 		listFacilities,
+		listPractitioners,
 		listServiceUnits,
 		updateAppointmentStatus
 	} from '$lib/api/endpoints/admin';
-	import { indexBy, facilityName, serviceUnitName } from '$lib/domain/joins';
+	import { indexBy, facilityName, practitionerName, serviceUnitName } from '$lib/domain/joins';
 	import { APPOINTMENT_STATUS_LABEL } from '$lib/domain/status';
 	import { runAdminMutation } from '$lib/admin/adminMutation';
 	import { formatDateTime } from '$lib/domain/format';
@@ -27,6 +28,7 @@
 	import type {
 		AdminAppointment,
 		AdminFacility,
+		AdminPractitioner,
 		AdminServiceUnit,
 		AppointmentStatus
 	} from '$lib/api/types/api';
@@ -49,12 +51,14 @@
 	 *     to use it. Facility and service now resolve through the join helpers, and
 	 *     anything unresolvable renders as "-".
 	 *
-	 * `practitioner_id` is never read, let alone displayed. There is no practitioner
-	 * catalog to join it against, so any name shown would be invented.
+	 * P-12: `practitioner_id` IS now read — and displayed as a NAME resolved
+	 * through the practitioner catalog, or "-" when the appointment names no
+	 * one. The catalog exists, so the name is a fact, not an invention.
 	 */
 	let appointments: AdminAppointment[] = [];
 	let facilities: AdminFacility[] = [];
 	let units: AdminServiceUnit[] = [];
+	let practitioners: AdminPractitioner[] = [];
 	let loading = true;
 	let error: import('$lib/api/errors').ApiError | null = null;
 	/*
@@ -79,13 +83,14 @@
 			hasSession = session.hasSession;
 		});
 
-		// The three reads are independent, so they are issued together rather than
-		// in sequence. Sequential awaits here would triple the time to first paint
-		// for no benefit.
-		const [appointmentResult, facilityResult, unitResult] = await Promise.all([
+		// The four reads are independent, so they are issued together rather than
+		// in sequence. Sequential awaits here would quadruple the time to first
+		// paint for no benefit.
+		const [appointmentResult, facilityResult, unitResult, practitionerResult] = await Promise.all([
 			listAppointments(),
 			listFacilities(),
-			listServiceUnits()
+			listServiceUnits(),
+			listPractitioners()
 		]);
 
 		if (appointmentResult.ok) {
@@ -106,11 +111,15 @@
 		if (unitResult.ok) {
 			units = unitResult.data;
 		}
+		if (practitionerResult.ok) {
+			practitioners = practitionerResult.data;
+		}
 		loading = false;
 	});
 
 	$: facilityIndex = indexBy(facilities, (facility) => facility.id);
 	$: unitIndex = indexBy(units, (unit) => unit.id);
+	$: practitionerIndex = indexBy(practitioners, (practitioner) => practitioner.id);
 
 	$: filtered = appointments.filter((appointment) => {
 		if (facilityFilter && appointment.facility_id !== facilityFilter) return false;
@@ -376,6 +385,7 @@
 					{ label: 'Pasien' },
 					{ label: 'Fasilitas', secondary: true },
 					{ label: 'Layanan', secondary: true },
+					{ label: 'Praktisi', secondary: true },
 					{ label: 'Status' },
 					{ label: 'Aksi', pin: true }
 				]}
@@ -385,6 +395,7 @@
 						{appointment}
 						facilityName={facilityName(facilityIndex, appointment.facility_id)}
 						serviceUnitName={serviceUnitName(unitIndex, appointment.service_unit_id)}
+						practitionerName={practitionerName(practitionerIndex, appointment.practitioner_id)}
 						pendingStatus={pendingId === appointment.id ? pendingStatus : ''}
 						errorMessage={errorId === appointment.id ? errorMessage : ''}
 						onTransition={handleTransition}

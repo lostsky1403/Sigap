@@ -39,6 +39,8 @@
 	export let appointment: AdminAppointment;
 	export let facilityName: string = '-';
 	export let serviceUnitName: string = '-';
+	/** The practitioner's resolved name, or "-" when the appointment names no one. (P-12.) */
+	export let practitionerName: string = '-';
 	export let pendingStatus: AppointmentStatus | '' = '';
 	export let errorMessage: string = '';
 	export let onTransition: (id: string, status: AppointmentStatus) => void = () => {};
@@ -70,6 +72,7 @@
 	</td>
 	<td class="sigap-table-col-secondary">{facilityName}</td>
 	<td class="sigap-table-col-secondary">{serviceUnitName}</td>
+	<td class="sigap-table-col-secondary">{practitionerName}</td>
 	<td class="sigap-appointment-row__status" data-label="Status">
 		<AdminStatusBadge
 			label={APPOINTMENT_STATUS_LABEL[appointment.status]}

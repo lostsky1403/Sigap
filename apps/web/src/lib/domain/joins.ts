@@ -82,12 +82,18 @@ export function serviceUnitName(
 
 /** Resolves a practitioner id to their display name. */
 export function practitionerName(
-	table: Lookup<{ full_name?: string | null; name?: string | null }> | undefined,
+	table: Lookup<{ full_name?: string | null; name?: string | null; display_name?: string | null }> | undefined,
 	id: string | null | undefined
 ): string {
-	// Either field may be absent depending on the projection, so both are tried
-	// before giving up. A practitioner with neither renders as "-".
-	return resolveLabel(table, id, (person) => person.full_name ?? person.name);
+	// Either field may be absent depending on the projection, so all three
+	// are tried before giving up. The catalog's own field is display_name;
+	// full_name / name are older projections. A practitioner with none of
+	// them renders as "-".
+	return resolveLabel(
+		table,
+		id,
+		(person) => person.full_name ?? person.name ?? person.display_name
+	);
 }
 
 /**
