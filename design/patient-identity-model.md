@@ -198,3 +198,38 @@ No backfill, no UPDATE, no edit of existing migrations or handlers.
 - Phone→account auto-linking or backfilling existing appointments.
 - Linking appointments to `patients` facility-local records (§1.4).
 - SATUSEHAT IHS integration (§1.5).
+
+---
+
+## 6. P-14 — explicit claim (implemented in the P-14 branch)
+
+The deferred "phone→account auto-linking" above is still NOT done, and
+must stay that way: no appointment is ever linked automatically, by
+email, or by backfill. What P-14 adds is the opposite shape — an
+explicit, authenticated, proof-carrying claim initiated by the citizen:
+
+- `POST /api/v1/patient/appointments/claim`, body `{checkin_code,
+  patient_phone}`. The claim proof is TWO facts: the 6-character
+  check-in code AND the phone number used at booking (compared
+  digits-only, the same normalization booking applies when storing it).
+- Why two facts: the code alone is the bearer <redacted> for the public
+  status lookup and can be shoulder-surfed off a screen or slip, and a
+  claim also transfers the cancel lock (an owned appointment can only be
+  cancelled by its owner), so code-only claiming would let a stranger
+  lock the real patient out of cancelling their own visit.
+- Why not email: the sign-up provisioning hook keys `app_users` by
+  subject and deliberately never links by email (anti-takeover); an
+  automatic "same email, same appointments" link would let anyone who
+  registers with a victim's email claim that victim's visits.
+- Outcomes are fail-closed: no citizen account → 401; malformed code or
+  phone → 400; shared 30/min/IP budget with the status lookup → 429;
+  unknown or ambiguous code → 404; phone mismatch → 403 with an honest
+  message; already owned by another account → 409; already owned by
+  this account → 200, idempotent. The link itself is one atomic
+  `UPDATE ... WHERE patient_account_id IS NULL`, so two concurrent
+  claims cannot both win. Every outcome is audited
+  (`appointment.claimed` / `appointment.claim.denied`).
+- The claim changes no appointment field except `patient_account_id`
+  (and `updated_at`): no status, time, facility, or capacity change,
+  and the code keeps resolving on the code-only status lookup exactly
+  as before.

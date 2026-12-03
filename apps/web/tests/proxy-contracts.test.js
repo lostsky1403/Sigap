@@ -172,7 +172,7 @@ const manifest = [
 		methods: { GET: ['`${resolved.base}/api/v1/facilities/nearby${query}`'] }
 	},
 	{ route: 'patient/status/+server.ts', methods: { GET: ['`/api/v1/patient/status${query}`'] } },
-	{ route: 'patient/appointments/+server.ts', methods: { GET: ["'/api/v1/patient/appointments'"] } },
+	{ route: 'patient/appointments/+server.ts', methods: { GET: ["'/api/v1/patient/appointments'"], POST: ["'/api/v1/patient/appointments/claim'"] } },
 	{ route: 'public/facilities/+server.ts', methods: { GET: ['`${resolved.base}/api/v1/public/facilities${query}`'] } },
 	{
 		route: 'public/facilities/[id]/+server.ts',

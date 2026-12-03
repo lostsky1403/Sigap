@@ -9,14 +9,21 @@
 	import StatusBadge from '$lib/ui/StatusBadge.svelte';
 	import Button from '$lib/ui/Button.svelte';
 	import Dialog from '$lib/ui/Dialog.svelte';
+	import Field from '$lib/ui/Field.svelte';
+	import Input from '$lib/ui/Input.svelte';
 	import { RADIUS } from '$lib/design/tokens';
 	import { CalendarX } from 'lucide-svelte';
-	import { listMyAppointments } from '$lib/api/endpoints/patient';
+	import { claimAppointment, listMyAppointments } from '$lib/api/endpoints/patient';
 	import { cancelAppointmentByCode } from '$lib/api/endpoints/citizen';
 	import { describe, type ApiError } from '$lib/api/errors';
 	import { formatDateTime } from '$lib/domain/format';
+	import {
+		normalizeLookupCode,
+		validateLookupCode,
+		validatePhone
+	} from '$lib/citizen/citizenFlow';
 	import { APPOINTMENT_STATUS_LABEL, appointmentTone } from '$lib/domain/status';
-	import type { AppointmentStatus, MyAppointment } from '$lib/api/types/api';
+	import type { AppointmentStatus, ClaimedAppointment, MyAppointment } from '$lib/api/types/api';
 	import type { PageData } from './$types';
 
 	export let data: PageData;
@@ -76,6 +83,18 @@
 
 	onMount(() => {
 		void load();
+
+		const params = new URLSearchParams(window.location.search);
+		const handedOver = params.get('code');
+		if (!handedOver) return;
+		claimCode = handedOver;
+		params.delete('code');
+		const rest = params.toString();
+		window.history.replaceState(
+			null,
+			'',
+			`${window.location.pathname}${rest ? `?${rest}` : ''}${window.location.hash}`
+		);
 	});
 
 	/**
@@ -125,6 +144,57 @@
 	}
 
 	$: cancelMessage = cancelError ? describe(cancelError, hasSession) : '';
+
+	/**
+	 * Claim (P-14): link an appointment booked anonymously — before the
+	 * citizen registered — into this account, by its check-in code plus
+	 * the phone number used at booking.
+	 *
+	 * The code is prefilled when another screen hands it over in `?code=`
+	 * (the status page links here that way), then stripped from the URL
+	 * immediately: a check-in code is a bearer <redacted>, and leaving it in
+	 * the address bar would persist it in history and in the Referer
+	 * header of outbound requests.
+	 *
+	 * Client validation mirrors the server's (code shape, 10–15 phone
+	 * digits); the server is still authoritative, and its error is shown
+	 * verbatim through describe() — including the honest 403 when the
+	 * phone does not match and the 409 when another account owns the
+	 * appointment. On success the list reloads from the server, and the
+	 * confirmation names the facility and time so the citizen can see
+	 * the RIGHT appointment was claimed.
+	 */
+	let claimCode = '';
+	let claimPhone = '';
+	let claimCodeError = '';
+	let claimPhoneError = '';
+	let claiming = false;
+	let claimError: ApiError | null = null;
+	let claimed: ClaimedAppointment | null = null;
+
+	$: claimMessage = claimError ? describe(claimError, hasSession) : '';
+
+	async function submitClaim(): Promise<void> {
+		if (claiming) return;
+		claimCodeError = validateLookupCode(claimCode);
+		claimPhoneError = validatePhone(claimPhone);
+		claimError = null;
+		claimed = null;
+		if (claimCodeError || claimPhoneError) return;
+		claiming = true;
+		const result = await claimAppointment(normalizeLookupCode(claimCode), claimPhone);
+		claiming = false;
+		if (result.ok) {
+			claimed = result.data;
+			claimCode = '';
+			claimPhone = '';
+			// Refresh rather than locally appending: the server decided
+			// the new state, and the list is the source of truth.
+			await load();
+		} else {
+			claimError = result.error;
+		}
+	}
 </script>
 
 <svelte:head>
@@ -190,6 +260,87 @@
 					</div>
 				</article>
 			{/each}
+		</section>
+	{/if}
+
+	<!--
+		Claim (P-14): link an appointment booked anonymously — before the
+		citizen registered — into this account. Shown only once the list
+		loaded (ready), so a citizen who is not signed in never sees a
+		form the server would 401: the unauthorized/expired states above
+		already explain that sign-in comes first.
+
+		The proof is the check-in code plus the phone number used at
+		booking. The code alone is not enough: it is a bearer <redacted> that
+		can be shoulder-surfed, and a claim also transfers the cancel
+		lock, so the phone is what stops a stranger from locking the
+		real patient out of their own visit. The copy says so plainly
+		instead of letting a 403 arrive unexplained.
+	-->
+	{#if view === 'ready'}
+		<section
+			class="sigap-janjisaya__claim"
+			aria-label="Tautkan janji temu lama"
+			style:border-radius={RADIUS.panel}
+		>
+			<h2 class="sigap-janjisaya__claim-title">Punya janji temu dari sebelum mendaftar?</h2>
+			<p class="sigap-janjisaya__claim-body">
+				Janji temu yang dibuat tanpa akun tidak muncul di daftar ini. Masukkan kode
+				check-in dan nomor HP yang dipakai saat membuat janji temu untuk menautkannya
+				ke akun Anda. Kode saja tidak cukup — nomor HP memastikan hanya yang membuat
+				janji temu yang bisa menautkannya.
+			</p>
+			<form novalidate on:submit|preventDefault={() => void submitClaim()}>
+				<Field
+					id="sigap-claim-code"
+					label="Kode check-in"
+					required
+					error={claimCodeError}
+					helper="Enam karakter, dari halaman konfirmasi janji temu Anda."
+				>
+					<Input
+						id="sigap-claim-code"
+						bind:value={claimCode}
+						describedBy={claimCodeError ? 'sigap-claim-code-error' : ''}
+						invalid={Boolean(claimCodeError)}
+						placeholder="Contoh: AB24CD"
+						autocomplete="off"
+						disabled={claiming}
+					/>
+				</Field>
+				<Field
+					id="sigap-claim-phone"
+					label="Nomor HP saat booking"
+					required
+					error={claimPhoneError}
+					helper="Nomor yang sama dengan yang dipakai saat membuat janji temu."
+				>
+					<Input
+						id="sigap-claim-phone"
+						bind:value={claimPhone}
+						describedBy={claimPhoneError ? 'sigap-claim-phone-error' : ''}
+						invalid={Boolean(claimPhoneError)}
+						placeholder="Contoh: 081234567890"
+						autocomplete="tel"
+						disabled={claiming}
+						type="tel"
+						inputmode="tel"
+					/>
+				</Field>
+				{#if claimMessage}
+					<p class="sigap-janjisaya__claim-error" role="alert">{claimMessage}</p>
+				{/if}
+				{#if claimed}
+					<p class="sigap-janjisaya__claim-success" role="status">
+						Janji temu di {claimed.facility_name} pada {formatDateTime(
+							claimed.appointment_time
+						)} berhasil ditautkan ke akun Anda.
+					</p>
+				{/if}
+				<Button type="submit" disabled={claiming}>
+					{claiming ? 'Menautkan…' : 'Tautkan ke akun saya'}
+				</Button>
+			</form>
 		</section>
 	{/if}
 
@@ -278,6 +429,50 @@
 		font-size: 14px;
 		line-height: 1.5;
 		color: var(--sigap-danger);
+	}
+
+	.sigap-janjisaya__claim {
+		display: flex;
+		flex-direction: column;
+		gap: var(--sigap-space-3);
+		margin-top: var(--sigap-space-5);
+		padding: 16px;
+		background-color: var(--sigap-surface);
+		border: 1px solid var(--sigap-border-subtle);
+	}
+
+	.sigap-janjisaya__claim-title {
+		margin: 0;
+		font-size: 16px;
+		font-weight: 600;
+		color: var(--sigap-foreground);
+	}
+
+	.sigap-janjisaya__claim-body {
+		margin: 0;
+		font-size: 14px;
+		line-height: 1.6;
+		color: var(--sigap-muted);
+	}
+
+	.sigap-janjisaya__claim form {
+		display: flex;
+		flex-direction: column;
+		gap: var(--sigap-space-3);
+	}
+
+	.sigap-janjisaya__claim-error {
+		margin: 0;
+		font-size: 14px;
+		line-height: 1.5;
+		color: var(--sigap-danger);
+	}
+
+	.sigap-janjisaya__claim-success {
+		margin: 0;
+		font-size: 14px;
+		line-height: 1.5;
+		color: var(--sigap-success);
 	}
 
 	@media (max-width: 480px) {

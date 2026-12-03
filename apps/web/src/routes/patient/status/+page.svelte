@@ -526,6 +526,23 @@
 						</div>
 					{/if}
 
+					<!--
+						P-14: link the visit this code found into the citizen's
+						account. The code rides in the query only for the
+						navigation — the Janji Saya page moves it into the
+						claim field and strips it from the URL the same way
+						this page does for an incoming ?code=, so it never
+						lingers in history. The claim itself still needs the
+						booking phone, which is asked for on that page.
+					-->
+					<p class="sigap-status__claim">
+						Punya akun? <a
+							class="sigap-inline-link"
+							href={`/patient/appointments?code=${encodeURIComponent(resolvedCode)}`}
+							>Tautkan janji ini ke akun Anda</a
+						>
+					</p>
+
 					{#if cancelError}
 						<p class="sigap-status__cancel-error" role="alert" data-testid="cancel-error">
 							{cancelError}
@@ -771,6 +788,17 @@
 		margin: 0;
 		font-size: var(--sigap-type-label);
 		color: var(--sigap-danger);
+	}
+
+	/*
+		P-14: the claim link beside the receipt. Plain text, not a button:
+		it navigates away to the claim form rather than acting here.
+	*/
+	.sigap-status__claim {
+		margin: var(--sigap-space-2) 0 0;
+		font-size: var(--sigap-type-body);
+		line-height: 1.6;
+		color: var(--sigap-muted);
 	}
 
 	/*

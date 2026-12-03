@@ -1,5 +1,5 @@
-import { apiFetchList, type ApiResult } from '../client';
-import type { MyAppointment } from '../types/api';
+import { apiFetch, apiFetchList, type ApiResult } from '../client';
+import type { ClaimedAppointment, MyAppointment } from '../types/api';
 
 /**
  * Patient-portal endpoints for a signed-in citizen.
@@ -25,4 +25,32 @@ import type { MyAppointment } from '../types/api';
  */
 export function listMyAppointments(signal?: AbortSignal): Promise<ApiResult<MyAppointment[]>> {
 	return apiFetchList<MyAppointment>('/api/v1/patient/appointments', { signal });
+}
+
+/**
+ * Claims an anonymous appointment into the signed-in citizen's account
+ * (P-14).
+ *
+ * The proof is the check-in code AND the phone number used at booking —
+ * both are forwarded verbatim; the server normalizes the phone
+ * digits-only, the same way booking stores it. A code alone never
+ * claims: the code is a bearer <redacted> that can be shoulder-surfed, and a
+ * claim also transfers the cancel lock, so the second fact is what stops
+ * a stranger from locking the real patient out of their own visit.
+ *
+ * The backend answers 200 with the claimed appointment (facility, time,
+ * status) so the caller can confirm the RIGHT appointment was claimed;
+ * 401 when not signed in, 403 when the phone does not match, 404 when
+ * the code is unknown, 409 when another account already owns it.
+ */
+export function claimAppointment(
+	checkinCode: string,
+	patientPhone: string,
+	signal?: AbortSignal
+): Promise<ApiResult<ClaimedAppointment>> {
+	return apiFetch<ClaimedAppointment>('/api/v1/patient/appointments/claim', {
+		method: 'POST',
+		body: { checkin_code: checkinCode, patient_phone: patientPhone },
+		signal
+	});
 }

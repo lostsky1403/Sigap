@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sigap/sigap/apps/api/internal/audit"
 	"github.com/sigap/sigap/apps/api/internal/limiter"
 	"github.com/sigap/sigap/apps/api/internal/router"
 )
@@ -24,13 +25,22 @@ var safeCodeRe = regexp.MustCompile(`^[A-Za-z0-9\-]+$`)
 // Unlike admin handlers, these endpoints require no authentication
 // and expose only non-PII status information.
 type PatientHandler struct {
-	pool *pgxpool.Pool
-	rl   *limiter.RateLimiter
+	pool  *pgxpool.Pool
+	rl    *limiter.RateLimiter
+	audit *audit.Service
 }
 
 // NewPatientHandler creates a handler backed by a pgx pool and rate limiter.
 func NewPatientHandler(pool *pgxpool.Pool, rl *limiter.RateLimiter) *PatientHandler {
 	return &PatientHandler{pool: pool, rl: rl}
+}
+
+// WithAudit attaches the audit service. Without it the claim endpoint still
+// works, but no audit event is written — the same opt-in shape as
+// BookingHandler.WithAudit.
+func (h *PatientHandler) WithAudit(a *audit.Service) *PatientHandler {
+	h.audit = a
+	return h
 }
 
 // PatientStatusResponse is the public-facing status payload.
@@ -41,8 +51,8 @@ func NewPatientHandler(pool *pgxpool.Pool, rl *limiter.RateLimiter) *PatientHand
 // Exposure of appointment timing enables correlation attacks (visiting
 // patterns, facility attendance) and is PHI-adjacent data.
 type PatientStatusResponse struct {
-	FoundBy         string `json:"found_by"`
-	FacilityName    string `json:"facility_name"`
+	FoundBy      string `json:"found_by"`
+	FacilityName string `json:"facility_name"`
 	// ServiceUnitName is public service-catalog data: the unit a citizen
 	// booked at (e.g. "Poli Umum"). It is already exposed, unauthenticated,
 	// through GET /api/v1/public/service-units, so surfacing it here adds no
