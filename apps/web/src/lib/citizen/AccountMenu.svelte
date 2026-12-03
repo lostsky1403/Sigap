@@ -2,7 +2,7 @@
 	import { fly } from 'svelte/transition';
 	import { RADIUS } from '$lib/design/tokens';
 	import { authAlternate } from './navigation';
-	import { User, LogOut, ChevronDown } from 'lucide-svelte';
+	import { User, LogOut, ChevronDown, ShieldCheck } from 'lucide-svelte';
 	import Icon from '$lib/ui/Icon.svelte';
 
 	/**
@@ -122,6 +122,17 @@
 					<p class="sigap-account__email" title={userEmail}>{userEmail}</p>
 				{/if}
 
+				<!--
+					The account security page (two-factor enrolment). It lives
+					under /auth, not /admin, because every account — citizen or
+					staff — can enrol; the admin shell deliberately has no
+					account menu of its own.
+				-->
+				<a href="/auth/keamanan" class="sigap-account__item" role="menuitem">
+					<Icon icon={ShieldCheck} size={18} />
+					<span>Keamanan akun</span>
+				</a>
+
 				<form method="POST" action="/auth/logout" role="none">
 					<button type="submit" class="sigap-account__item" role="menuitem">
 						<Icon icon={LogOut} size={18} />
@@ -220,6 +231,7 @@
 		border: 0;
 		cursor: pointer;
 		text-align: left;
+		text-decoration: none;
 	}
 
 	.sigap-account__item:hover {

@@ -25,6 +25,7 @@
 		| 'username'
 		| 'current-password'
 		| 'new-password'
+		| 'one-time-code'
 		| 'tel'
 		| 'off'
 		| undefined = undefined;

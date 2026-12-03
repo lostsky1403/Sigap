@@ -122,9 +122,12 @@ Sign-in with MFA enabled:
 3. `trustDevice: true` issues the 30-day trusted-device cookie backed by another
    `auth.verification` row; the next sign-in from that browser skips the challenge.
 
-Disabling (`POST /two-factor/disable`) requires a **fresh** session
-(`sensitiveSessionMiddleware`, i.e. within `session.freshAge = 1 h` — see
-`design/session-lifecycle-policy.md`) *and* the account password.
+Disabling (`POST /two-factor/disable`) requires a **live** session
+(`sensitiveSessionMiddleware` — session must exist, no freshness check in
+better-auth 1.7.20; the earlier claim that it required a fresh session was
+wrong — freshness (`SESSION_NOT_FRESH`, 403) is enforced by
+`freshSessionMiddleware`, which guards `changePassword` and `listSessions`,
+not the two-factor endpoints) *and* the account password.
 
 The password step is the only thing that reveals anything about an account: an unknown
 address and a wrong password both fail with the same credential error, before any
@@ -272,7 +275,12 @@ instead of from a user complaint.
    sign-in/session resolution keep working), but `/two-factor/enable` will fail with
    `column "twoFactorEnabled" does not exist` until
    `npx auth@latest migrate --config ./apps/web/src/lib/server/auth.better.ts` has run
-   (command and schema notes: `design/better-auth-schema.md`). Note that
+   (command and schema notes: `design/better-auth-schema.md`). **Update 2026-12-03
+   (P-13): the production `auth` schema already has the table and the column
+   (verified read-only: `auth.twoFactor` exists, `auth.user.twoFactorEnabled`
+   exists, 0 rows) — no migration is needed on the production deploy. Any
+   environment that still lacks them must run the command above first; the
+   enrolment UI will answer 503 until then.** Note that
    `design/better-auth-integration-contract.md` §7's "no RLS/2FA migration path needed"
    refers to the Supabase → Better Auth *data* migration; it does not mean the MFA
    plugin's own schema is already present.
@@ -287,15 +295,20 @@ instead of from a user complaint.
    set `SIGAP_REQUIRE_EMAIL_VERIFICATION=true` only once (1) is real. Existing accounts
    carry `emailVerified = false`; flipping the switch before delivery exists locks them
    out.
-5. **UI to consume the tokens — DONE for password reset, still open for the
-   rest.** `/auth/lupa-kata-sandi` and `/auth/atur-ulang-kata-sandi` now exist
+5. **UI to consume the tokens — DONE for password reset and for MFA (P-13).**
+   `/auth/lupa-kata-sandi` and `/auth/atur-ulang-kata-sandi` now exist
    and consume the reset token (§2.2); the login page links to them and
-   confirms a completed reset with `?reset=1`. Still open: there is no
-   verification-result screen, and the **login action ignores the return value
-   of `signInEmail`**, so an MFA-enabled user would be redirected to `/` while holding no
-   session — the action must branch on `twoFactorRedirect` and send the user to a
-   challenge screen. Neither gap is closed by this change (the login action and the
-   verification screen are outside the files this change was scoped to).
+   confirms a completed reset with `?reset=1`. For MFA: `/auth/keamanan`
+   (enrol with TOTP secret + backup codes, verify the first code, disable,
+   regenerate backup codes) and `/auth/login/dua-faktor` (challenge after
+   the password step, TOTP or backup code) exist, and the login action
+   branches on the `twoFactorRedirect` return value of `signInEmail`
+   instead of redirecting an MFA-enabled user to `/` with no session.
+   Still open: there is no verification-result screen, no QR-code rendering
+   on enrolment (manual secret entry; no QR library in the repo, and a
+   secret must never be sent to an external QR service), and no
+   "trust this device" opt-in (deliberate v1 scope — the 30-day
+   trusted-device cookie is the longest-lived credential in the config).
 6. **Shared multi-process deployment.** `rateLimit.storage: "memory"` and the local
    capture file are single-process constructs. A multi-replica deployment needs
    `rateLimit.storage: "database"` (or Redis) before these limits mean anything.
@@ -348,8 +361,10 @@ Read this as the honest boundary of this change.
   change; the capture path's behaviour under the real dev cwd (`apps/web`) is derived
   from `Run-V22Service.ps1`, not observed.
 - **MFA is unenrolled.** No staff account has had 2FA enabled; the migration in §7(2)
-  is outstanding, so `/two-factor/enable` would currently fail. No TOTP code, backup
-  code, trusted-device cookie, or account lockout has been exercised.
+  is applied in production (`auth.twoFactor` table + `auth.user.twoFactorEnabled`
+  verified present 2026-12-03, 0 rows) and the enrolment/challenge UI now exists
+  (P-13), but no TOTP code, backup code, trusted-device cookie, or account
+  lockout has been exercised against a real account.
 - **No production delivery exists.** `SIGAP_SMTP_URL` is a seam, not a transport;
   production email delivery is unimplemented and unverified. No SMS/OTP factor is
   configured.

@@ -39,6 +39,7 @@ const loginLimiter = newInMemoryLimiter(WINDOW_MS, MAX_PER_WINDOW);
 const registerLimiter = newInMemoryLimiter(WINDOW_MS, MAX_PER_WINDOW);
 const forgotPasswordLimiter = newInMemoryLimiter(WINDOW_MS, MAX_PER_WINDOW);
 const resetPasswordLimiter = newInMemoryLimiter(WINDOW_MS, MAX_PER_WINDOW);
+const twoFactorLimiter = newInMemoryLimiter(WINDOW_MS, MAX_PER_WINDOW);
 
 /** Allowed when the client IP has not saturated the window (per-action bucket). */
 export function allowLogin(ip: string): boolean {
@@ -62,4 +63,18 @@ export function allowForgotPassword(ip: string): boolean {
 /** Same reasoning as `allowForgotPassword`, for the reset submission. */
 export function allowResetPassword(ip: string): boolean {
 	return resetPasswordLimiter.allow(`reset-password:${ip}`);
+}
+
+/**
+ * Second-factor submissions (TOTP code, backup code, enable/disable/regenerate
+ * on the security page): same shape as the other form buckets. The SvelteKit
+ * actions call `auth.api.verifyTOTP` / `enableTwoFactor` / `disableTwoFactor`
+ * directly and therefore bypass Better Auth's own `/two-factor/*` limiter
+ * (3 requests / 10 s) and the plugin's per-challenge counter — so the form
+ * path needs its own per-IP bucket. It is a complement, not a replacement:
+ * the plugin still enforces its 5-failures-per-challenge spend and the
+ * 10-failure account lockout underneath.
+ */
+export function allowTwoFactor(ip: string): boolean {
+	return twoFactorLimiter.allow(`two-factor:${ip}`);
 }
