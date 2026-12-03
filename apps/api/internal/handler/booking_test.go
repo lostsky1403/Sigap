@@ -19,12 +19,17 @@ import (
 )
 
 func TestBookAppointment_NilPool_Returns500(t *testing.T) {
+	// tomorrowSlot, not a fixed date: a hardcoded "future" instant stops
+	// being future (2026-12-31 did so on 2027-01-01) and would trip the
+	// handler's must-be-in-the-future check the moment this payload is
+	// ever reused past the nil-pool guard. Same pattern as PR #116.
+	_, aptTime := tomorrowSlot()
 	reqBody := map[string]any{
 		"facility_id":          "550e8400-e29b-41d4-a716-446655440000",
 		"service_unit_id":      "550e8400-e29b-41d4-a716-446655440001",
 		"patient_display_name": "Andi",
 		"patient_phone":        "081234567890",
-		"appointment_time":     "2026-12-31T10:00:00Z",
+		"appointment_time":     aptTime,
 	}
 	b, _ := json.Marshal(reqBody)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/appointments", bytes.NewReader(b))
@@ -52,12 +57,13 @@ func TestBookAppointment_MissingFields_Returns400(t *testing.T) {
 }
 
 func TestBookAppointment_InvalidUUID_Returns400(t *testing.T) {
+	_, aptTime := tomorrowSlot()
 	reqBody := map[string]any{
 		"facility_id":          "not-a-uuid",
 		"service_unit_id":      "550e8400-e29b-41d4-a716-446655440001",
 		"patient_display_name": "Andi",
 		"patient_phone":        "081234567890",
-		"appointment_time":     "2026-12-31T10:00:00Z",
+		"appointment_time":     aptTime,
 	}
 	b, _ := json.Marshal(reqBody)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/appointments", bytes.NewReader(b))
@@ -72,12 +78,13 @@ func TestBookAppointment_InvalidUUID_Returns400(t *testing.T) {
 }
 
 func TestBookAppointment_InvalidPhone_Returns400(t *testing.T) {
+	_, aptTime := tomorrowSlot()
 	reqBody := map[string]any{
 		"facility_id":          "550e8400-e29b-41d4-a716-446655440000",
 		"service_unit_id":      "550e8400-e29b-41d4-a716-446655440001",
 		"patient_display_name": "Andi",
 		"patient_phone":        "123",
-		"appointment_time":     "2026-12-31T10:00:00Z",
+		"appointment_time":     aptTime,
 	}
 	b, _ := json.Marshal(reqBody)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/appointments", bytes.NewReader(b))
@@ -233,12 +240,13 @@ func TestCheckIn_InvalidID_Returns400(t *testing.T) {
 }
 
 func TestPublicAppointmentsRouter_BookAppointment(t *testing.T) {
+	_, aptTime := tomorrowSlot()
 	reqBody := map[string]any{
 		"facility_id":          "550e8400-e29b-41d4-a716-446655440000",
 		"service_unit_id":      "550e8400-e29b-41d4-a716-446655440001",
 		"patient_display_name": "Andi",
 		"patient_phone":        "081234567890",
-		"appointment_time":     "2026-12-31T10:00:00Z",
+		"appointment_time":     aptTime,
 	}
 	b, _ := json.Marshal(reqBody)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/appointments", bytes.NewReader(b))
