@@ -210,8 +210,9 @@ explicit, authenticated, proof-carrying claim initiated by the citizen:
 
 - `POST /api/v1/patient/appointments/claim`, body `{checkin_code,
   patient_phone}`. The claim proof is TWO facts: the 6-character
-  check-in code AND the phone number used at booking (compared
-  digits-only, the same normalization booking applies when storing it).
+  check-in code AND the phone number used at booking (compared in the
+  canonical +62 form, P-17 — the same normalization booking applies
+  when storing it).
 - Why two facts: the code alone is the bearer <redacted> for the public
   status lookup and can be shoulder-surfed off a screen or slip, and a
   claim also transfers the cancel lock (an owned appointment can only be
@@ -233,3 +234,47 @@ explicit, authenticated, proof-carrying claim initiated by the citizen:
   (and `updated_at`): no status, time, facility, or capacity change,
   and the code keeps resolving on the code-only status lookup exactly
   as before.
+
+---
+
+## 7. P-17 — canonical phone + first recorded name wins
+
+One person, one patient identity. Before P-17 the phone was only
+stripped of non-digits, so `0812...` and `+62 812...` were two
+different `patients` rows (and two walk-in rate-limit buckets), and
+every patient upsert silently overwrote the stored name with whatever
+name the latest visit typed in.
+
+- **Canonical form: E.164 `+62...`.** Accepted inputs: local `08...`,
+  country-code `62...`, or `+62...`, with separators (space, `-`, `.`,
+  `(`, `)`) stripped. Anything else — letters, other country codes, a
+  bare national number without the 0 trunk, outside 10-15 canonical
+  digits — is refused with an honest 400, never stored raw. The rule
+  lives in exactly two places that must stay in lock-step: Go
+  `normalizePhone` (`apps/api/internal/handler/booking.go`, used by
+  booking, walk-in, claim and check-in) and Rust `normalize_phone`
+  (`apps/queue-engine/src/engine/queue.rs`, defence in depth for
+  direct gRPC callers). The web `validatePhone` mirrors the rule as a
+  courtesy; the server remains the authority.
+- **One function, every write/compare path.** Booking stores the
+  canonical form; walk-in canonicalises before the rate-limit key and
+  the engine call; claim canonicalises both the input and the stored
+  side before comparing — so a pre-P-17 booking stored digits-only
+  (`0812...`) still matches a `+62...` claim, with no backfill and no
+  migration in this change. The engine signs and records the canonical
+  phone in the ticket signature and the medical record.
+- **First recorded name wins.** All three patient upserts
+  (`queue.rs`, booking/check-in dev fallback, admin check-in dev
+  fallback) are `ON CONFLICT (phone) DO UPDATE SET full_name =
+  patients.full_name`: the stored name is never overwritten by a later
+  visit. A later correction of a genuinely wrong name is an explicit
+  admin action, not a side effect of booking — that flow does not exist
+  yet and is deliberately out of scope here.
+- **Deliberately not changed:** the notification hash/mask layer
+  (`HashContact` already canonicalises to local digits; `MaskPhone`
+  renders `+62••••7890` for the canonical form) and any PII
+  encryption/at-rest question — that is finding #4's scope, not this
+  change. Pre-P-17 rows keep their old stored form; they match through
+  canonicalisation at comparison time, and a future backfill (if ever
+  wanted) is a separate operator decision, not part of this change.
+

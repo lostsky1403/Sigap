@@ -10,7 +10,6 @@ import (
 	"math/big"
 	"net/http"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 
@@ -104,8 +103,14 @@ func (h *BookingHandler) BookAppointment(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// Normalize phone
-	phone := normalizePhone(req.PatientPhone)
+	// Normalize phone (canonical +62 form, P-17). validateBookAppointment
+	// already ran the same function, so this cannot fail in practice;
+	// fail closed anyway rather than storing a raw number.
+	phone, err := normalizePhone(req.PatientPhone)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	// Rate limit: max 3 bookings per phone per day
 	today := time.Now().UTC().Format("2006-01-02")
@@ -127,7 +132,7 @@ func (h *BookingHandler) BookAppointment(w http.ResponseWriter, r *http.Request)
 	// distinction mirrors the schedule checks below ("Jadwal tidak
 	// ditemukan." vs "Jadwal tidak aktif.").
 	var facilityExists, facilityActive, serviceUnitExists bool
-	err := h.pool.QueryRow(ctx,
+	err = h.pool.QueryRow(ctx,
 		`SELECT EXISTS(SELECT 1 FROM facilities WHERE id = $1),
 		        EXISTS(SELECT 1 FROM facilities WHERE id = $1 AND is_active = true),
 		        EXISTS(SELECT 1 FROM service_units WHERE id = $2)`,
@@ -376,12 +381,8 @@ func validateBookAppointment(req BookAppointmentRequest) error {
 	if len(req.PatientDisplayName) > 100 {
 		return fmt.Errorf("Nama pasien maksimal 100 karakter.")
 	}
-	phone := normalizePhone(req.PatientPhone)
-	if phone == "" {
-		return fmt.Errorf("Nomor telepon wajib diisi (10-15 digit).")
-	}
-	if len(phone) < 10 || len(phone) > 15 {
-		return fmt.Errorf("Nomor telepon harus 10-15 digit angka.")
+	if _, err := normalizePhone(req.PatientPhone); err != nil {
+		return err
 	}
 	if req.AppointmentTime == "" {
 		return fmt.Errorf("Waktu janji temu wajib diisi (RFC3339).")
@@ -389,10 +390,80 @@ func validateBookAppointment(req BookAppointmentRequest) error {
 	return nil
 }
 
-// normalizePhone strips non-digit characters.
-func normalizePhone(s string) string {
-	re := regexp.MustCompile(`\D`)
-	return re.ReplaceAllString(s, "")
+// errInvalidPhone is the honest message for any number normalizePhone
+// cannot canonicalise. It names the accepted Indonesian shapes instead
+// of the internal rule, so a citizen can fix the input without knowing
+// what E.164 is.
+var errInvalidPhone = fmt.Errorf("Nomor HP tidak valid. Gunakan nomor Indonesia, misalnya 0812-3456-7890 atau +62 812-3456-7890.")
+
+// normalizePhone canonicalises an Indonesian phone number to E.164 form
+// (+62...), the single stored identity for a patient across booking,
+// walk-in, claim, check-in and the patient upsert (P-17).
+//
+// Accepted inputs, after stripping the separators space, '-', '.', '('
+// and ')': a local number starting with 0 ("0812..."), the same number
+// with the country code and no '+' ("62812..."), or with '+' ("+62
+// 812..."). All three collapse to the same stored value, so a citizen
+// who books as "0812..." and claims as "+62 812..." is the same person
+// instead of two patient rows.
+//
+// Anything else is rejected, never stored raw: a silently stored raw
+// number would create a second patient identity for the same person,
+// and a second identity is exactly the duplicate the UNIQUE(phone)
+// constraint is supposed to prevent. That includes numbers from other
+// country codes (this product serves Indonesian facilities only), a
+// bare national number without the 0 trunk ("812..."), letters, and
+// numbers outside 10-15 canonical digits.
+//
+// The stored form keeps the '+' on purpose: notification MaskPhone
+// renders "+62••••7890" for it (a bare "62812..." falls back to a
+// generic mask), and HashContact canonicalises to local digits either
+// way, so the outbox hash is unchanged by this choice. Rows written
+// before P-17 keep their old digits-only form in the database — no
+// backfill in this change — but every comparison runs both sides
+// through this function, so an old "0812..." row still matches a
+// "+62 812..." claim.
+func normalizePhone(s string) (string, error) {
+	t := strings.TrimSpace(s)
+	if t == "" {
+		return "", errInvalidPhone
+	}
+	// One leading '+' at most, and only as the country-code marker.
+	plus := false
+	if strings.HasPrefix(t, "+") {
+		plus = true
+		t = t[1:]
+	}
+	if strings.Contains(t, "+") {
+		return "", errInvalidPhone
+	}
+	var digits strings.Builder
+	for _, r := range t {
+		switch {
+		case r >= '0' && r <= '9':
+			digits.WriteRune(r)
+		case r == ' ' || r == '-' || r == '.' || r == '(' || r == ')':
+			// Separator: dropped.
+		default:
+			return "", errInvalidPhone
+		}
+	}
+	d := digits.String()
+	if plus {
+		// "+62..." is the only accepted '+' form: the '+' must
+		// introduce the Indonesian country code, not another one.
+		if !strings.HasPrefix(d, "62") {
+			return "", errInvalidPhone
+		}
+	} else if strings.HasPrefix(d, "0") {
+		d = "62" + d[1:]
+	} else if !strings.HasPrefix(d, "62") {
+		return "", errInvalidPhone
+	}
+	if len(d) < 10 || len(d) > 15 {
+		return "", errInvalidPhone
+	}
+	return "+" + d, nil
 }
 
 // checkinCodeAlphabet is the symbol set a check-in code is drawn from.
@@ -1312,7 +1383,14 @@ func (h *BookingHandler) recordQueueTicket(ctx context.Context, now time.Time, t
 		`WITH p AS (
 		    INSERT INTO patients (id, full_name, phone, date_of_birth)
 		    VALUES ($1::uuid, $2, $3, '2000-01-01')
-		    ON CONFLICT (phone) DO UPDATE SET full_name = EXCLUDED.full_name
+		    -- P-17: first recorded name wins. The old
+		    -- "SET full_name = EXCLUDED.full_name" silently replaced
+		    -- the stored name with whatever name the latest visit
+		    -- typed in; a typo or a different family member booking
+		    -- under the same number rewrote the patient's identity.
+		    -- The no-op update still RETURNINGs the row, so the
+		    -- ticket insert below keeps working unchanged.
+		    ON CONFLICT (phone) DO UPDATE SET full_name = patients.full_name
 		    RETURNING id
 		)
 		INSERT INTO queue_tickets (id, facility_id, patient_id, queue_number, formatted_number, status, registered_at, service_date)

@@ -41,7 +41,8 @@ export interface FieldErrors {
 }
 
 /**
- * Digits only, matching `normalizePhone` in booking.go.
+ * Digits only — the same stripping the backend applies before
+ * canonicalising to +62 (see `normalizePhone` in booking.go).
  *
  * Coerces rather than assuming a string. A validator that throws on null is
  * worse than one that reports a missing field: the throw happens inside an
@@ -59,12 +60,16 @@ function asText(value: string): string {
 }
 
 /**
- * Phone: 10-15 digits after stripping non-digits.
+ * Phone: 10-15 digits after stripping non-digits, and an Indonesian
+ * number — leading 0 trunk or 62 country code (P-17).
  *
  * The range is the backend's, not a guess. Stripping first matters because the
  * backend normalizes before counting, so "+62 812-3456-7890" is 12 digits and
  * valid — validating the raw string length would reject a correctly formatted
- * international number.
+ * international number. The leading-0-or-62 rule mirrors the backend's
+ * normalizePhone exactly: a digit string starting with anything else is
+ * refused by the server with the same honest message, so catching it here
+ * saves the round trip instead of letting the citizen submit and fail.
  */
 export function validatePhone(value: string): string {
 	const trimmed = asText(value).trim();
@@ -72,6 +77,9 @@ export function validatePhone(value: string): string {
 	const digits = digitsOnly(trimmed);
 	if (digits.length < 10 || digits.length > 15) {
 		return 'Nomor telepon harus 10-15 digit angka.';
+	}
+	if (!digits.startsWith('0') && !digits.startsWith('62')) {
+		return 'Nomor HP tidak valid. Gunakan nomor Indonesia, misalnya 0812-3456-7890 atau +62 812-3456-7890.';
 	}
 	return '';
 }

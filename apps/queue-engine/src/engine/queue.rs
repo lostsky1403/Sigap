@@ -26,6 +26,56 @@ fn service_day_wib(instant: chrono::DateTime<chrono::Utc>) -> chrono::NaiveDate 
     instant.with_timezone(&service_day_wib_offset()).date_naive()
 }
 
+/// Canonicalises an Indonesian phone number to E.164 form (`+62...`),
+/// mirroring Go `normalizePhone` (apps/api/internal/handler/booking.go,
+/// P-17). The two implementations must stay in lock-step: the Go handler
+/// normalises before calling the engine, and the engine normalises again
+/// so a direct gRPC caller cannot create a second patient identity for
+/// the same person.
+///
+/// Accepted inputs, after stripping the separators space, `-`, `.`, `(`
+/// and `)`: a local number starting with `0` (`0812...`), the same number
+/// with the country code and no `+` (`62812...`), or with `+` (`+62
+/// 812...`). Anything else — letters, other country codes, a bare
+/// national number without the 0 trunk (`812...`), numbers outside 10-15
+/// canonical digits — is refused, never stored raw.
+fn normalize_phone(raw: &str) -> Result<String, String> {
+    let invalid = || "Nomor HP tidak valid. Gunakan nomor Indonesia, misalnya 0812-3456-7890 atau +62 812-3456-7890.".to_string();
+    let t = raw.trim();
+    if t.is_empty() {
+        return Err(invalid());
+    }
+    let (plus, t) = match t.strip_prefix('+') {
+        Some(rest) => (true, rest),
+        None => (false, t),
+    };
+    if t.contains('+') {
+        return Err(invalid());
+    }
+    let mut digits = String::with_capacity(t.len());
+    for c in t.chars() {
+        match c {
+            '0'..='9' => digits.push(c),
+            ' ' | '-' | '.' | '(' | ')' => {}
+            _ => return Err(invalid()),
+        }
+    }
+    if plus {
+        // "+62..." is the only accepted '+' form.
+        if !digits.starts_with("62") {
+            return Err(invalid());
+        }
+    } else if let Some(rest) = digits.strip_prefix('0') {
+        digits = format!("62{rest}");
+    } else if !digits.starts_with("62") {
+        return Err(invalid());
+    }
+    if digits.len() < 10 || digits.len() > 15 {
+        return Err(invalid());
+    }
+    Ok(format!("+{digits}"))
+}
+
 /// Core atomic transaction for generating a queue number.
 /// Uses a single atomic INSERT ... ON CONFLICT DO UPDATE ... RETURNING on
 /// daily_queue_counters (PK (facility_id, date)) to guarantee exactly-once
@@ -52,6 +102,15 @@ pub async fn generate_queue_number_tx(
     if phone.is_empty() || full_name.is_empty() {
         return Err(Status::invalid_argument("phone dan full_name wajib diisi"));
     }
+
+    // P-17: canonicalise the phone to E.164 (+62...) BEFORE anything keys
+    // on it — the patient upsert below, the ticket signature input and the
+    // medical record all take this one value, so "0812..." and "+62 812..."
+    // are one patient instead of two rows. The Go handler already sends
+    // the canonical form; this is defence in depth for any direct gRPC
+    // caller. A number that cannot be canonicalised is refused here,
+    // never stored raw.
+    let phone = normalize_phone(phone).map_err(Status::invalid_argument)?;
 
     let start = Instant::now();
 
@@ -86,22 +145,29 @@ pub async fn generate_queue_number_tx(
     }
     let short_code = short_code_opt.unwrap_or_else(|| "FSK".to_string());
 
-    // 2. Get or create patient by phone (unique)
+    // 2. Get or create patient by phone (unique).
+    //
+    // P-17: first recorded name wins. The old
+    // "SET full_name = EXCLUDED.full_name" silently replaced the stored
+    // name with whatever name the latest visit typed in; a typo or a
+    // different family member booking under the same number rewrote the
+    // patient's identity. The no-op update still returns the row for the
+    // SELECT below.
     sqlx::query(
         r#"
         INSERT INTO patients (full_name, phone)
         VALUES ($1, $2)
-        ON CONFLICT (phone) DO UPDATE SET full_name = EXCLUDED.full_name
+        ON CONFLICT (phone) DO UPDATE SET full_name = patients.full_name
         "#,
     )
     .bind(full_name)
-    .bind(phone)
+    .bind(&phone)
     .execute(&mut *tx)
     .await
     .map_err(|e| Status::internal(format!("upsert pasien gagal: {}", e)))?;
 
     let patient_id: Uuid = sqlx::query_scalar("SELECT id FROM patients WHERE phone = $1")
-        .bind(phone)
+        .bind(&phone)
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| Status::internal(format!("select pasien gagal: {}", e)))?;
@@ -198,7 +264,7 @@ pub async fn generate_queue_number_tx(
         VALUES ($1, $2, $3, $4, $5, $6)
         "#
     )
-    .bind(phone)
+    .bind(&phone)
     .bind(facility_id)
     .bind(next_number)
     .bind(formatted.clone())
@@ -433,5 +499,50 @@ mod tests {
             service_day_wib(as_utc),
             NaiveDate::from_ymd_opt(2026, 11, 9).unwrap()
         );
+    }
+
+    #[test]
+    fn normalize_phone_collapses_indonesian_formats_to_e164() {
+        // P-17: the three accepted Indonesian spellings of one number must
+        // collapse to one stored identity, or the patient upsert keys a
+        // second row. Must stay in lock-step with Go normalizePhone.
+        for input in [
+            "081234567890",
+            "0812-3456-7890",
+            "0812 3456 7890",
+            "6281234567890",
+            "+62 812 3456 7890",
+            "+6281234567890",
+            "(0812) 3456-7890",
+        ] {
+            assert_eq!(
+                super::normalize_phone(input).as_deref(),
+                Ok("+6281234567890"),
+                "input {input:?} must canonicalise to +6281234567890"
+            );
+        }
+    }
+
+    #[test]
+    fn normalize_phone_rejects_what_it_cannot_canonicalise() {
+        // P-17: fail closed, never store raw. Bare national numbers
+        // without the 0 trunk, other country codes, letters, and
+        // numbers outside 10-15 canonical digits are all refused.
+        for input in [
+            "",
+            "   ",
+            "0812",
+            "81234567890",
+            "+12025550100",
+            "62812345678901234567890",
+            "0812abc7890",
+            "++6281234567890",
+            "+62 812 3456 7890 ext 1",
+        ] {
+            assert!(
+                super::normalize_phone(input).is_err(),
+                "input {input:?} must be rejected, not stored raw"
+            );
+        }
     }
 }

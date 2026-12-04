@@ -241,7 +241,10 @@ async fn first_ticket_of_the_day_is_race_free_from_empty_counter() {
 
     let patient_id: uuid::Uuid =
         sqlx::query_scalar("SELECT id FROM patients WHERE phone = $1")
-            .bind("081234568000")
+            // P-17: the engine stores the canonical +62 form, so the
+            // lookup must use it — the patient was generated with
+            // "081234568000".
+            .bind("+6281234568000")
             .fetch_one(&pool)
             .await
             .expect("expected the first test patient to exist");

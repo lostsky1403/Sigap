@@ -3336,7 +3336,11 @@ func (h *AdminHandler) recordAdminQueueTicket(ctx context.Context, now time.Time
 		`WITH p AS (
 		    INSERT INTO patients (id, full_name, phone, date_of_birth)
 		    VALUES ($1::uuid, $2, $3, '2000-01-01')
-		    ON CONFLICT (phone) DO UPDATE SET full_name = EXCLUDED.full_name
+		    -- P-17: first recorded name wins (see booking's
+		    -- recordQueueTicket for why the old EXCLUDED.full_name
+		    -- overwrite is gone). The no-op update still RETURNINGs
+		    -- the row, so the ticket insert below keeps working.
+		    ON CONFLICT (phone) DO UPDATE SET full_name = patients.full_name
 		    RETURNING id
 		)
 		INSERT INTO queue_tickets (id, facility_id, patient_id, queue_number, formatted_number, status, registered_at, service_date)
