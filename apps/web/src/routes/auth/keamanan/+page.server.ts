@@ -2,6 +2,7 @@ import { fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 import { auth, betterAuthConfigured } from '$lib/server/auth.better';
 import { allowTwoFactor } from '$lib/server/rate-limit';
+import { totpQrDataUrl } from '$lib/server/two-factor-qr';
 import { describeTwoFactorError } from '$lib/server/two-factor-errors';
 
 /**
@@ -18,13 +19,16 @@ import { describeTwoFactorError } from '$lib/server/two-factor-errors';
  * hidden `intent` field has to be trusted:
  *
  * - `enable` — password → returns the TOTP URI, the secret parsed out of
- *   it, and the 10 backup codes. Nothing is active yet: the row is stored
- *   unverified and `twoFactorEnabled` stays false until `verify` succeeds.
+ *   it, the 10 backup codes, and the enrolment QR code as a PNG data URL.
+ *   Nothing is active yet: the row is stored unverified and
+ *   `twoFactorEnabled` stays false until `verify` succeeds.
  * - `verify` — 6-digit code → flips the row verified and the account
  *   enabled. The enrollment material (URI + codes) is round-tripped
  *   through hidden fields so a wrong code does not lose the secret the
- *   person has not saved yet; it is already rendered on the page as text,
- *   so the hidden fields add no new exposure.
+ *   person has not saved yet; it is already rendered on the page as text
+ *   and as a QR code, so the hidden fields add no new exposure. The QR
+ *   is re-rendered from the round-tripped URI on a failed verify, so it
+ *   stays on the page after a wrong code.
  * - `disable` — password → deletes the two-factor row outright (secret
  *   AND remaining codes) and clears `twoFactorEnabled`. Destructive by
  *   design: re-enabling issues a brand-new secret and code list.
@@ -102,6 +106,7 @@ export const actions: Actions = {
 				step: 'verify',
 				totpURI,
 				totpSecret: totpSecretFromUri(totpURI),
+				totpQR: await totpQrDataUrl(totpURI),
 				backupCodes
 			};
 		} catch (err) {
@@ -126,6 +131,7 @@ export const actions: Actions = {
 			return fail(400, {
 				message: 'Kode autentikator terdiri dari 6 angka.',
 				totpURI,
+				totpQR: await totpQrDataUrl(totpURI),
 				backupCodes
 			});
 		}
@@ -140,7 +146,9 @@ export const actions: Actions = {
 			// Keep the enrollment material on the page: the person still
 			// needs the secret to generate the next code, and the backup
 			// codes are still valid — a wrong code invalidates nothing.
-			return fail(status, { message, totpURI, backupCodes });
+			// The QR is re-rendered from the round-tripped URI so it stays
+			// on the page after a wrong code, exactly as the secret does.
+			return fail(status, { message, totpURI, totpQR: await totpQrDataUrl(totpURI), backupCodes });
 		}
 		return { enabled: true };
 	},
