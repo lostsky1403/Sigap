@@ -40,6 +40,10 @@ func TestMatch(t *testing.T) {
 		{http.MethodGet, "/api/v1/public/facilities", true},
 		{http.MethodGet, "/api/v1/public/service-units", true},
 		{http.MethodGet, "/api/v1/public/schedules", true},
+		// P-14: claim. A route on the mux but not in the Registry is
+		// answered 401 by DenyByDefault (P-03), so this is pinned here.
+		{http.MethodPost, "/api/v1/patient/appointments/claim", true},
+		{http.MethodGet, "/api/v1/patient/appointments/claim", false}, // POST-only
 		{http.MethodGet, "/api/v1/admin/facilities", true},
 		{http.MethodGet, "/api/v1/admin/facilities/550e8400-e29b-41d4-a716-446655440000", true},
 		{http.MethodPost, "/api/v1/admin/facilities", true},

@@ -43,6 +43,11 @@ var Registry = []Route{
 	{Method: http.MethodGet, Path: "/api/v1/public/schedules"},
 	{Method: http.MethodGet, Path: "/api/v1/patient/status"},
 	{Method: http.MethodGet, Path: "/api/v1/patient/appointments"},
+	// P-14: claim an anonymous appointment (by check-in code + booking
+	// phone) into the signed-in citizen's account. Account-scoped like
+	// the list above — no permission key, the handler resolves the
+	// citizen identity itself and 401s anything else.
+	{Method: http.MethodPost, Path: "/api/v1/patient/appointments/claim"},
 	{Method: http.MethodGet, Path: "/api/v1/admin/facilities", RequiredPolicy: "facility.read"},
 	{Method: http.MethodGet, Path: "/api/v1/admin/facilities/", Prefix: true, RequiredPolicy: "facility.read"},
 	{Method: http.MethodPost, Path: "/api/v1/admin/facilities", RequiredPolicy: "facility.manage"},
@@ -55,7 +60,7 @@ var Registry = []Route{
 	{Method: http.MethodPost, Path: "/api/v1/admin/service-units", RequiredPolicy: "schedule.manage"},
 	{Method: http.MethodPatch, Path: "/api/v1/admin/service-units/", Prefix: true, RequiredPolicy: "schedule.manage"},
 	{Method: http.MethodGet, Path: "/api/v1/admin/schedules", RequiredPolicy: "schedule.read"},
-	{Method: http.MethodGet, Path: "/api/v1/admin/schedules/", Prefix: true, RequiredPolicy: "schedule.read"},	// Phase 3B5.0: the schedule MUTATION OPTIONS list is matched by the
+	{Method: http.MethodGet, Path: "/api/v1/admin/schedules/", Prefix: true, RequiredPolicy: "schedule.read"}, // Phase 3B5.0: the schedule MUTATION OPTIONS list is matched by the
 	// `schedule.read` prefix rule above. That policy is deliberate, and it is
 	// NOT `schedule.manage`.
 	//

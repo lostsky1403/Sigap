@@ -153,6 +153,31 @@ func registerAdminRoutes(mux *http.ServeMux, adminH *handler.AdminHandler) {
 // availability_test.go exercised the handler directly, without the
 // middleware, and no test asserted mux ⊆ Registry. The routing test in
 // public_catalog_routing_test.go asserts against this real registration.
+// registerPatientPortalRoutes registers every /api/v1/patient route on the mux.
+//
+// It is a named function rather than inline registration in main() for the
+// same reason registerAdminRoutes and registerPublicCatalogRoutes are: a
+// test cannot reach a statement buried inside main(). P-03 proved the cost
+// of that: a route on the mux but missing from the router Registry is
+// answered 401 by DenyByDefault, and no test caught it. The routing test
+// in patient_portal_routing_test.go asserts against this real registration.
+func registerPatientPortalRoutes(mux *http.ServeMux, patientH *handler.PatientHandler) {
+	// Public status lookup (no auth required).
+	mux.HandleFunc("/api/v1/patient/status", enableCORS(patientH.PatientStatusLookup))
+	// The signed-in citizen's own appointments. Authenticated by account
+	// (identity.Actor.PatientAccountID), NOT by check-in code.
+	mux.HandleFunc("/api/v1/patient/appointments", enableCORS(patientH.ListMyAppointments))
+	// P-14: claim an anonymous appointment into the signed-in citizen's
+	// account (check-in code + booking phone). Same account-scoped trust
+	// model as the list above.
+	mux.HandleFunc("/api/v1/patient/appointments/claim", enableCORS(patientH.ClaimAppointment))
+	slog.Info("patient portal routes registered", "paths", []string{
+		"/api/v1/patient/status",
+		"/api/v1/patient/appointments",
+		"/api/v1/patient/appointments/claim",
+	})
+}
+
 func registerPublicCatalogRoutes(mux *http.ServeMux, catalogH *handler.CatalogHandler) {
 	mux.HandleFunc("/api/v1/public/facilities", enableCORS(catalogH.ListPublicFacilities))
 	// P-08: one facility with its service units, for /faskes/[id].
@@ -465,16 +490,10 @@ func main() {
 			"/api/v1/appointments/",
 		})
 
-		// Patient portal: public status lookup (no auth required)
-		patientH := handler.NewPatientHandler(dbPool, patientRL)
-		mux.HandleFunc("/api/v1/patient/status", enableCORS(patientH.PatientStatusLookup))
-		// Patient portal: the signed-in citizen's own appointments. Authenticated
-		// by account (identity.Actor.PatientAccountID), NOT by check-in code.
-		mux.HandleFunc("/api/v1/patient/appointments", enableCORS(patientH.ListMyAppointments))
-		slog.Info("patient portal routes registered", "paths", []string{
-			"/api/v1/patient/status",
-			"/api/v1/patient/appointments",
-		})
+		// Patient portal: public status lookup (no auth required), the
+		// signed-in citizen's own appointments, and the P-14 claim.
+		patientH := handler.NewPatientHandler(dbPool, patientRL).WithAudit(auditSvc)
+		registerPatientPortalRoutes(mux, patientH)
 
 		// Notification outbox admin routes. Always require dev identity
 		// (the same X-Sigap-Dev-User-ID pattern as other admin routes).

@@ -244,6 +244,18 @@ export interface MyAppointment {
 	appointment_time: string;
 }
 
+/**
+ * The appointment a citizen just claimed (P-14). The backend answers the
+ * flat shape — no {success, data} envelope — the same as the citizen
+ * cancel endpoint, and apiFetch passes a bare payload through untouched.
+ */
+export interface ClaimedAppointment {
+	appointment_id: string;
+	facility_name: string;
+	appointment_time: string;
+	appointment_status: AppointmentStatus;
+}
+
 /* ------------------------------------------------------------------ *
  * Booking and check-in (unauthenticated)
  * ------------------------------------------------------------------ */
