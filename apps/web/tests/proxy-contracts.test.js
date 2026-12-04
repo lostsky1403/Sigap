@@ -172,7 +172,18 @@ const manifest = [
 		methods: { GET: ['`${resolved.base}/api/v1/facilities/nearby${query}`'] }
 	},
 	{ route: 'patient/status/+server.ts', methods: { GET: ['`/api/v1/patient/status${query}`'] } },
-	{ route: 'patient/appointments/+server.ts', methods: { GET: ["'/api/v1/patient/appointments'"], POST: ["'/api/v1/patient/appointments/claim'"] } },
+	{ route: 'patient/appointments/+server.ts', methods: { GET: ["'/api/v1/patient/appointments'"] } },
+	{
+		// P-14: the claim POST lives in its OWN route file. It used to be
+		// exported from the parent appointments/+server.ts, which serves
+		// POST /api/v1/patient/appointments — a path the client never calls —
+		// while the client POSTs /api/v1/patient/appointments/claim and got
+		// SvelteKit's 404 page. SvelteKit routing is filesystem routing: the
+		// file's directory IS the served path, so a POST that forwards to the
+		// claim upstream must live under appointments/claim/.
+		route: 'patient/appointments/claim/+server.ts',
+		methods: { POST: ["'/api/v1/patient/appointments/claim'"] }
+	},
 	{ route: 'public/facilities/+server.ts', methods: { GET: ['`${resolved.base}/api/v1/public/facilities${query}`'] } },
 	{
 		route: 'public/facilities/[id]/+server.ts',
@@ -186,7 +197,7 @@ const manifest = [
 assert.deepEqual(
 	discoveredRoutes,
 	manifest.map(({ route }) => route).sort(),
-	'Proxy manifest must cover exactly the 36 API proxy files'
+	'Proxy manifest must cover exactly the 40 API proxy files'
 );
 
 const methodBlock = (source, method) => {
@@ -207,6 +218,65 @@ for (const entry of manifest) {
 		for (const pathFragment of pathFragments) {
 			assert.ok(block.includes(pathFragment), `${entry.route} ${method} must forward ${pathFragment}`);
 		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Client path → SvelteKit route file (P-14)
+//
+// SvelteKit routing is filesystem routing: a client call to
+// /api/v1/patient/appointments/claim is served ONLY by
+// src/routes/api/v1/patient/appointments/claim/+server.ts. The old P-14 code
+// exported the claim POST from the parent appointments/+server.ts, so the
+// browser got SvelteKit's 404 page while every handler-level test passed —
+// importing the handler and calling it with a fake event never exercises
+// routing, and the manifest above even encoded the wrong location, because it
+// asserted the POST block contained the claim path rather than that a route
+// file existed at the path the client calls.
+//
+// So: every static /api/v1/... path literal a shared endpoint client calls
+// must have a +server.ts at exactly that path under src/routes/api/v1, and
+// that file must export the method the client uses (GET unless the call
+// spells another method within its options object). Template-literal paths
+// (parameterized, e.g. /admin/facilities/${id}) are covered by the manifest
+// above, not here — this check is about literal paths, which is exactly the
+// shape the claim bug had.
+// ---------------------------------------------------------------------------
+
+const endpointClients = ['admin.ts', 'citizen.ts', 'patient.ts', 'public.ts'];
+const clientCall = /apiFetch(?:List)?<[\s\S]*?>\(\s*'(\/api\/v1\/[^']+)'/g;
+const clientMethod = /method: '([A-Z]+)'/;
+
+for (const clientFile of endpointClients) {
+	const clientSource = fs.readFileSync(
+		path.join(root, 'src', 'lib', 'api', 'endpoints', clientFile),
+		'utf8'
+	);
+	const seen = new Set();
+	let match;
+	while ((match = clientCall.exec(clientSource)) !== null) {
+		const clientPath = match[1];
+		// The options object follows the path literal; the method, when the
+		// call spells one, sits inside it. No method literal means apiFetch's
+		// default: GET.
+		const afterCall = clientSource.slice(match.index + match[0].length, match.index + match[0].length + 260);
+		const methodMatch = clientMethod.exec(afterCall);
+		const method = methodMatch ? methodMatch[1] : 'GET';
+		const key = `${method} ${clientPath}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+
+		const routeFile = path.join(apiRoot, clientPath.slice('/api/v1/'.length), '+server.ts');
+		assert.ok(
+			fs.existsSync(routeFile),
+			`${clientFile} calls ${method} ${clientPath} but no SvelteKit route serves it: ` +
+				`expected ${path.relative(root, routeFile)}`
+		);
+		const routeSource = fs.readFileSync(routeFile, 'utf8');
+		assert.ok(
+			exportedMethods(routeSource).includes(method),
+			`${path.relative(root, routeFile)} must export ${method} for ${clientFile}'s ${method} ${clientPath}`
+		);
 	}
 }
 
