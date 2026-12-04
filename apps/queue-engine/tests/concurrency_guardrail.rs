@@ -79,6 +79,7 @@ async fn concurrent_queue_requests_produce_unique_numbers() {
         let handle = tokio::spawn(async move {
             let req = GenerateQueueRequest {
                 facility_id: fid,
+                check_in_existing_appointment: false,
                 patient: Some(PatientInfo {
                     full_name: format!("Pasien Concurrent {}", i),
                     phone: format!("081234567{:03}", i),
@@ -186,6 +187,7 @@ async fn first_ticket_of_the_day_is_race_free_from_empty_counter() {
         let handle = tokio::spawn(async move {
             let req = GenerateQueueRequest {
                 facility_id: fid,
+                check_in_existing_appointment: false,
                 patient: Some(PatientInfo {
                     full_name: format!("Pasien First Day {}", i),
                     phone: format!("081234568{:03}", i),

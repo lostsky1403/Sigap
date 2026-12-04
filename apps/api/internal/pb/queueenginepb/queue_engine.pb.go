@@ -22,11 +22,21 @@ const (
 )
 
 type GenerateQueueRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	FacilityId    string                 `protobuf:"bytes,1,opt,name=facility_id,json=facilityId,proto3" json:"facility_id,omitempty"`
-	Patient       *PatientInfo           `protobuf:"bytes,2,opt,name=patient,proto3" json:"patient,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	FacilityId string                 `protobuf:"bytes,1,opt,name=facility_id,json=facilityId,proto3" json:"facility_id,omitempty"`
+	Patient    *PatientInfo           `protobuf:"bytes,2,opt,name=patient,proto3" json:"patient,omitempty"`
+	// Set ONLY by a check-in of an appointment that already exists (citizen
+	// POST /check-in or counter check-in of a scheduled appointment): the
+	// appointment was created while the facility was active, so deactivating
+	// the facility afterwards must not strand it without a queue number.
+	// The Go caller sets this only after it has atomically verified the
+	// appointment (id + check-in code + status='scheduled'), so the flag is
+	// proof of a pre-existing appointment, not a bypass. New bookings and
+	// walk-ins never set it: the engine still rejects generation for an
+	// inactive facility (NotFound "Fasilitas tidak aktif") when it is false.
+	CheckInExistingAppointment bool `protobuf:"varint,3,opt,name=check_in_existing_appointment,json=checkInExistingAppointment,proto3" json:"check_in_existing_appointment,omitempty"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
 }
 
 func (x *GenerateQueueRequest) Reset() {
@@ -71,6 +81,13 @@ func (x *GenerateQueueRequest) GetPatient() *PatientInfo {
 		return x.Patient
 	}
 	return nil
+}
+
+func (x *GenerateQueueRequest) GetCheckInExistingAppointment() bool {
+	if x != nil {
+		return x.CheckInExistingAppointment
+	}
+	return false
 }
 
 type PatientInfo struct {
@@ -237,11 +254,12 @@ var File_sigap_queue_engine_proto protoreflect.FileDescriptor
 
 const file_sigap_queue_engine_proto_rawDesc = "" +
 	"\n" +
-	"\x18sigap/queue_engine.proto\x12\x12sigap.queue_engine\"r\n" +
+	"\x18sigap/queue_engine.proto\x12\x12sigap.queue_engine\"\xb5\x01\n" +
 	"\x14GenerateQueueRequest\x12\x1f\n" +
 	"\vfacility_id\x18\x01 \x01(\tR\n" +
 	"facilityId\x129\n" +
-	"\apatient\x18\x02 \x01(\v2\x1f.sigap.queue_engine.PatientInfoR\apatient\"\xa3\x01\n" +
+	"\apatient\x18\x02 \x01(\v2\x1f.sigap.queue_engine.PatientInfoR\apatient\x12A\n" +
+	"\x1dcheck_in_existing_appointment\x18\x03 \x01(\bR\x1acheckInExistingAppointment\"\xa3\x01\n" +
 	"\vPatientInfo\x12\x1b\n" +
 	"\tfull_name\x18\x01 \x01(\tR\bfullName\x12\x14\n" +
 	"\x05phone\x18\x02 \x01(\tR\x05phone\x12\x1b\n" +

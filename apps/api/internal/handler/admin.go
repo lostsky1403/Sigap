@@ -3124,6 +3124,12 @@ func (h *AdminHandler) UpdateAppointmentStatus(w http.ResponseWriter, r *http.Re
 				FullName: patientName,
 				Phone:    patientPhone,
 			},
+			// Counter check-in of a pre-existing appointment: the guarded
+			// transition above already verified the appointment is
+			// scheduled and in scope, so the engine must still mint a
+			// number even if the facility was deactivated after the
+			// appointment was made (P-15).
+			CheckInExistingAppointment: true,
 		})
 		if genErr != nil {
 			slog.Error("admin check-in queue generation failed",
@@ -3137,6 +3143,19 @@ func (h *AdminHandler) UpdateAppointmentStatus(w http.ResponseWriter, r *http.Re
 					"appointment_id", id)
 				writeError(w, http.StatusConflict, "Janji temu sudah diproses oleh permintaan lain.")
 				h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "rollback guard conflict")
+				return
+			}
+
+			// An inactive-facility rejection is a state the operator can
+			// understand, not a server failure: answer 409 with an honest
+			// message, and never paper it over with the dev fallback
+			// below. (Unreachable for this call today — the flag above
+			// means the engine does not reject check-ins of existing
+			// appointments — but the mapping must exist so a future caller
+			// without the flag is never answered with a generic 500.)
+			if errors.Is(genErr, service.ErrFacilityInactive) {
+				writeError(w, http.StatusConflict, "Fasilitas tidak aktif. Nomor antrean tidak dapat dibuat untuk fasilitas ini.")
+				h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "facility inactive")
 				return
 			}
 

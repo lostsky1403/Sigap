@@ -117,17 +117,31 @@ func (h *BookingHandler) BookAppointment(w http.ResponseWriter, r *http.Request)
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	// Verify facility and service unit exist
-	var facilityExists, serviceUnitExists bool
+	// Verify facility and service unit exist. The facility must also be
+	// active: deactivation (P-15) must close new bookings, not just hide
+	// the facility from the citizen catalog — the catalog/availability
+	// filter alone is bypassable by a direct POST with a known schedule
+	// id, so the write path enforces it too. (Found while writing the
+	// P-15 regression test: before this check, a direct booking POST
+	// succeeded against an inactive facility.) The not-found/active
+	// distinction mirrors the schedule checks below ("Jadwal tidak
+	// ditemukan." vs "Jadwal tidak aktif.").
+	var facilityExists, facilityActive, serviceUnitExists bool
 	err := h.pool.QueryRow(ctx,
-		`SELECT EXISTS(SELECT 1 FROM facilities WHERE id = $1), EXISTS(SELECT 1 FROM service_units WHERE id = $2)`,
-		req.FacilityID, req.ServiceUnitID).Scan(&facilityExists, &serviceUnitExists)
+		`SELECT EXISTS(SELECT 1 FROM facilities WHERE id = $1),
+		        EXISTS(SELECT 1 FROM facilities WHERE id = $1 AND is_active = true),
+		        EXISTS(SELECT 1 FROM service_units WHERE id = $2)`,
+		req.FacilityID, req.ServiceUnitID).Scan(&facilityExists, &facilityActive, &serviceUnitExists)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal memverifikasi fasilitas.")
 		return
 	}
 	if !facilityExists {
 		writeError(w, http.StatusBadRequest, "Fasilitas tidak ditemukan.")
+		return
+	}
+	if !facilityActive {
+		writeError(w, http.StatusBadRequest, "Fasilitas tidak aktif.")
 		return
 	}
 	if !serviceUnitExists {
@@ -844,6 +858,13 @@ func (h *BookingHandler) runCheckIn(w http.ResponseWriter, r *http.Request, id, 
 			FullName: patientName,
 			Phone:    patientPhone,
 		},
+		// Check-in of a pre-existing appointment: the atomic transition
+		// above already verified id + code + status='scheduled', so the
+		// engine must still mint a number even if the facility was
+		// deactivated after the appointment was made (P-15). New bookings
+		// never reach this call — they are gated by the availability
+		// check (facility must be active) before an appointment exists.
+		CheckInExistingAppointment: true,
 	})
 	if err != nil {
 		slog.Error("queue generation failed",
@@ -859,6 +880,17 @@ func (h *BookingHandler) runCheckIn(w http.ResponseWriter, r *http.Request, id, 
 			slog.Warn("rollback guard: appointment no longer in checked_in state",
 				"appointment_id", id)
 			writeError(w, http.StatusConflict, "Janji temu sudah diproses oleh permintaan lain.")
+			return
+		}
+		// An inactive-facility rejection is a state the citizen can
+		// understand, not a server failure: answer 409 with an honest
+		// message, and never paper it over with the dev fallback below.
+		// (Unreachable for this call today — the flag above means the
+		// engine does not reject check-ins of existing appointments —
+		// but the mapping must exist so a future caller without the flag
+		// is never answered with a generic 500.)
+		if errors.Is(err, service.ErrFacilityInactive) {
+			writeError(w, http.StatusConflict, "Fasilitas tidak aktif. Nomor antrean tidak dapat dibuat untuk fasilitas ini.")
 			return
 		}
 		// Dev fallback: retry with FakeQueueService when SIGAP_ENGINE_FALLBACK=dev.

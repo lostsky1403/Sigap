@@ -2,15 +2,18 @@ package grpc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/sigap/sigap/apps/api/internal/pb/queueenginepb"
 
@@ -54,7 +57,8 @@ func NewGRPCQueueService(addr string) (service.QueueService, error) {
 
 func (g *grpcQueueService) Generate(ctx context.Context, input service.GenerateInput) (service.GenerateResult, error) {
 	req := &pb.GenerateQueueRequest{
-		FacilityId: input.FacilityID,
+		FacilityId:                 input.FacilityID,
+		CheckInExistingAppointment: input.CheckInExistingAppointment,
 		Patient: &pb.PatientInfo{
 			FullName: input.Patient.FullName,
 			Phone:    input.Patient.Phone,
@@ -73,8 +77,12 @@ func (g *grpcQueueService) Generate(ctx context.Context, input service.GenerateI
 
 	resp, err := g.client.GenerateQueueNumber(ctx, req)
 	if err != nil {
-		// The Rust engine returns clean tonic::Status; Go caller (handler) can map status if needed.
-		return service.GenerateResult{}, fmt.Errorf("rust engine error: %w", err)
+		// The Rust engine returns clean tonic::Status; map the one
+		// rejection callers can act on (inactive facility) to the typed
+		// sentinel so handlers answer 409, not a generic 500. Every other
+		// engine failure stays a wrapped error for the handler to treat
+		// as a 500.
+		return service.GenerateResult{}, mapEngineError(err)
 	}
 
 	// The engine reports -1 when it cannot compute an estimate from real
@@ -95,6 +103,26 @@ func (g *grpcQueueService) Generate(ctx context.Context, input service.GenerateI
 		ProcessingTime:       fmt.Sprintf("%dµs", resp.ProcessingTimeMicros),
 		Signature:            resp.Signature,
 	}, nil
+}
+
+// mapEngineError translates an engine rejection into the error the handler
+// should see. The engine refuses queue generation for an inactive facility
+// with NotFound "Fasilitas tidak aktif" (unless the request is a check-in of
+// a pre-existing appointment); that is a state the caller can understand,
+// so it becomes the typed service.ErrFacilityInactive sentinel (handlers
+// answer 409). The status is found with errors.As, not status.FromError:
+// FromError only inspects the top-level error, so a wrapped status (e.g.
+// from a future retry layer) would otherwise slip through as a 500. Any
+// other engine failure is returned wrapped as before, for the handler to
+// treat as a 500.
+func mapEngineError(err error) error {
+	var gs interface{ GRPCStatus() *status.Status }
+	if errors.As(err, &gs) {
+		if st := gs.GRPCStatus(); st != nil && st.Code() == codes.NotFound && st.Message() == "Fasilitas tidak aktif" {
+			return fmt.Errorf("%w: %s", service.ErrFacilityInactive, st.Message())
+		}
+	}
+	return fmt.Errorf("rust engine error: %w", err)
 }
 
 // Probe checks gRPC connectivity by verifying the connection state and

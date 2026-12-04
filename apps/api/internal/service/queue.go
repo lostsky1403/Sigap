@@ -13,6 +13,14 @@ import (
 type GenerateInput struct {
 	FacilityID string
 	Patient    PatientInput
+	// CheckInExistingAppointment marks a queue-number request for an
+	// appointment that already exists (citizen or counter check-in of a
+	// scheduled appointment). The caller sets it only after it has
+	// atomically verified the appointment (id + check-in code +
+	// status='scheduled'), so it is proof of a pre-existing appointment,
+	// not a bypass: the engine still refuses generation for an inactive
+	// facility when this is false (new bookings, walk-ins).
+	CheckInExistingAppointment bool
 }
 
 type PatientInput struct {
@@ -50,6 +58,14 @@ type QueueService interface {
 
 // ErrValidation is returned for bad input (mapped to 400 by handler).
 var ErrValidation = errors.New("validation error")
+
+// ErrFacilityInactive is returned when the queue engine refuses generation
+// because the facility is inactive. Handlers map it to 409 with an honest
+// message — never to a generic 500: an inactive facility is a state the
+// caller can understand and act on, not a server failure. The gRPC client
+// produces it from the engine's NotFound "Fasilitas tidak aktif" status;
+// test doubles return it directly.
+var ErrFacilityInactive = errors.New("fasilitas tidak aktif")
 
 // ErrFacilityNotFound etc. can be added later when real logic + DB is wired.
 
