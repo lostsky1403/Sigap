@@ -509,8 +509,9 @@ func TestClaimAppointment_SuccessLinksAndAudits(t *testing.T) {
 		pool.Exec(context.Background(), `DELETE FROM appointments WHERE id = $1`, apptID)
 	})
 
-	// The phone may arrive formatted; booking stores digits-only, so the
-	// claim normalizes the same way and must still match.
+	// The phone may arrive formatted; booking stores the canonical +62
+	// form (P-17), so the claim canonicalises the same way and must
+	// still match.
 	rec := dispatchClaim(h, citizenActor(ownerID), `{"checkin_code":"CLAIM1","patient_phone":"0812 3456 7890"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -540,6 +541,37 @@ func TestClaimAppointment_SuccessLinksAndAudits(t *testing.T) {
 	}
 	if n := claimAuditCount(t, pool, "appointment.claimed", apptID); n != 1 {
 		t.Errorf("expected still 1 appointment.claimed audit event after re-claim, got %d", n)
+	}
+}
+
+// TestClaimAppointment_CrossFormatPhoneMatches (P-17): the stored phone
+// may be a pre-P-17 digits-only row ("0812...") while the citizen claims
+// with the international spelling ("+62..."), or vice versa. Both sides
+// are canonicalised to +62 before comparing, so a legitimate claim must
+// not fail on formatting. Negative control: the same test with a
+// genuinely different number still 403s (see WrongPhone test above).
+func TestClaimAppointment_CrossFormatPhoneMatches(t *testing.T) {
+	pool, h := setupPatientTest(t)
+	h = h.WithAudit(audit.NewService(pool))
+	ctx := context.Background()
+	facilityID, serviceUnitID, ownerID, cleanup := seedClaimFixture(t, ctx, pool)
+	defer cleanup()
+
+	// Seeded in the legacy digits-only form, as a pre-P-17 booking stored it.
+	apptID, err := seedClaimAppointment(ctx, pool, facilityID, serviceUnitID, "XFORM1", "081234567890", nil, time.Now().UTC().Add(48*time.Hour))
+	if err != nil {
+		t.Fatalf("seed anonymous appointment: %v", err)
+	}
+	t.Cleanup(func() {
+		pool.Exec(context.Background(), `DELETE FROM appointments WHERE id = $1`, apptID)
+	})
+
+	rec := dispatchClaim(h, citizenActor(ownerID), `{"checkin_code":"XFORM1","patient_phone":"+6281234567890"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for +62 claim of an 08 booking, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := claimOwner(t, pool, apptID); got == nil || *got != ownerID {
+		t.Errorf("expected owner %s, got %v", ownerID, got)
 	}
 }
 

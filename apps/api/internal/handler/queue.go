@@ -51,11 +51,23 @@ func (h *Handler) Generate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 2b. Canonicalise the phone FIRST (P-17), before anything keys on
+	// it: the rate-limit key below and the patient upsert in the engine
+	// must both see one identity per person, or "0812..." and
+	// "+62 812..." would get separate daily buckets and separate
+	// patient rows. An unnormalisable number is refused here with an
+	// honest message, never passed on raw.
+	phone, err := normalizePhone(req.Patient.Phone)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
 	// 3. Per-hari per-(HP + faskes) rate limit (anti-calo / anti-spam).
 	// Key includes calendar date so it naturally resets every day.
 	// Limit is enforced by the limiter instance (created with NewDailyLimiter(2) in main).
 	today := time.Now().UTC().Format("2006-01-02")
-	identityKey := today + ":" + req.Patient.Phone + ":" + req.FacilityID
+	identityKey := today + ":" + phone + ":" + req.FacilityID
 	if !h.limiter.Allow(identityKey) {
 		writeError(w, http.StatusTooManyRequests,
 			"Nomor HP ini sudah mencapai batas maksimal 2 antrean per hari untuk fasilitas tersebut. Silakan coba lagi besok atau daftar di fasilitas lain.")
@@ -68,12 +80,14 @@ func (h *Handler) Generate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 5. Call service (will later be the gRPC call to Rust engine)
+	// 5. Call service (will later be the gRPC call to Rust engine).
+	// The phone is already canonical (+62 form, step 2b), so the engine
+	// upserts exactly one patient row for this person.
 	result, err := h.svc.Generate(r.Context(), service.GenerateInput{
 		FacilityID: req.FacilityID,
 		Patient: service.PatientInput{
 			FullName:    req.Patient.FullName,
-			Phone:       req.Patient.Phone,
+			Phone:       phone,
 			Gender:      req.Patient.Gender,
 			DateOfBirth: req.Patient.DateOfBirth,
 		},

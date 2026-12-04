@@ -123,9 +123,11 @@ type ClaimedAppointment struct {
 
 // claimResolveSQL selects the columns the claim decision needs: the row
 // identity, the current owner (NULL for anonymous bookings), the stored
-// phone (digits-only since booking normalizes it), and the display fields
-// for the success response. No patient name is selected — the claim proof
-// is code + phone, and the name is never needed to decide it.
+// phone (canonical +62 since P-17; digits-only for rows booked before
+// it — the claim canonicalises the stored side before comparing), and
+// the display fields for the success response. No patient name is
+// selected — the claim proof is code + phone, and the name is never
+// needed to decide it.
 const claimResolveSQL = `
 	SELECT a.id, a.status, a.patient_account_id, a.patient_phone,
 	       a.appointment_time, f.name
@@ -141,8 +143,11 @@ const claimResolveSQL = `
 // after the patient registers.
 //
 // The claim proof is TWO facts, not one: the 6-character check-in code
-// AND the phone number used at booking (compared digits-only, the same
-// normalization booking applies, so "0812 3456" and "08123456" match).
+// AND the phone number used at booking (compared in the canonical +62
+// form, P-17 — the same normalization booking applies when storing it,
+// so "0812 3456" and "+62 812 3456" match, and a booking stored before
+// P-17 in digits-only form still matches because its stored side is
+// canonicalised here too).
 // A code alone is not enough. The code is the bearer credential for the
 // public status lookup, and it is shown on screens and slips where it can
 // be shoulder-surfed; letting code possession alone transfer ownership
@@ -205,13 +210,9 @@ func (h *PatientHandler) ClaimAppointment(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "Kode tidak valid.")
 		return
 	}
-	phone := normalizePhone(req.PatientPhone)
-	if phone == "" {
-		writeError(w, http.StatusBadRequest, "Nomor HP wajib diisi.")
-		return
-	}
-	if len(phone) < 10 || len(phone) > 15 {
-		writeError(w, http.StatusBadRequest, "Nomor HP harus 10-15 digit angka.")
+	phone, err := normalizePhone(req.PatientPhone)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -260,9 +261,14 @@ func (h *PatientHandler) ClaimAppointment(w http.ResponseWriter, r *http.Request
 	}
 
 	// The phone is the second proof: it must match the number stored at
-	// booking. Both sides are normalized the same way, so formatting
-	// differences cannot fail a legitimate claim.
-	if normalizePhone(claimed.StoredPhone) != phone {
+	// booking. Both sides are canonicalised the same way (P-17), so
+	// formatting differences cannot fail a legitimate claim — including
+	// a booking stored before P-17 in digits-only form, whose stored
+	// side is canonicalised here. A stored value that cannot be
+	// canonicalised at all can never match; it is a mismatch (403),
+	// not a server error.
+	storedPhone, err := normalizePhone(claimed.StoredPhone)
+	if err != nil || storedPhone != phone {
 		h.logPatientEvent(r, "appointment.claim.denied", "denied", "claim-phone-mismatch", claimed.ID)
 		writeError(w, http.StatusForbidden, "Nomor HP tidak cocok dengan data janji temu ini. Gunakan nomor HP yang dipakai saat membuat janji temu.")
 		return

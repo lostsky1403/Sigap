@@ -205,12 +205,17 @@ describe('citizen flow helpers', () => {
 		expect(validatePhone('')).toContain('wajib diisi');
 		// Too short, too long, and the boundaries either side of the range.
 		expect(validatePhone('123456789')).toContain('10-15');
-		expect(validatePhone('123456789012345')).toBe('');
+		expect(validatePhone('628123456789012')).toBe('');
 		expect(validatePhone('1234567890123456')).toContain('10-15');
 		// The backend normalizes before counting, so a formatted international
 		// number is valid. Validating raw length would reject it.
 		expect(validatePhone('+62 812-3456-7890')).toBe('');
 		expect(validatePhone('0812 3456 7890')).toBe('');
+		// P-17: only Indonesian numbers are accepted — a digit string
+		// starting with anything but 0 or 62 is refused, even at a valid
+		// length, exactly as the backend's normalizePhone refuses it.
+		expect(validatePhone('123456789012345')).toContain('tidak valid');
+		expect(validatePhone('81234567890')).toContain('tidak valid');
 	});
 
 	it('requires a name and enforces the backend length ceiling', () => {
