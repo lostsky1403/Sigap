@@ -37,13 +37,27 @@ const manifest = [
 		route: 'admin/facilities/[id]/+server.ts',
 		methods: {
 			GET: ["`/api/v1/admin/facilities/${encodeURIComponent(event.params.id ?? '')}`"],
-			PATCH: ["`/api/v1/admin/facilities/${encodeURIComponent(event.params.id ?? '')}`"]
+			PATCH: ["`/api/v1/admin/facilities/${encodeURIComponent(event.params.id ?? '')}`"],
+			// P-15: the guarded delete. DELETE forwards to the same member
+			// path; the backend refuses with 409 when the facility has any
+			// child data, so this method must exist here rather than the
+			// client calling the API directly.
+			DELETE: ["`/api/v1/admin/facilities/${encodeURIComponent(event.params.id ?? '')}`"]
 		}
 	},
 	{
 		route: 'admin/facilities/[id]/deactivate/+server.ts',
 		methods: {
 			PATCH: ["`/api/v1/admin/facilities/${encodeURIComponent(event.params.id ?? '')}/deactivate`"]
+		}
+	},
+	{
+		// P-15: deactivation is reversible. The reactivate proxy mirrors
+		// deactivate exactly — same permission, same scope, same
+		// string-typed `is_active` response.
+		route: 'admin/facilities/[id]/reactivate/+server.ts',
+		methods: {
+			PATCH: ["`/api/v1/admin/facilities/${encodeURIComponent(event.params.id ?? '')}/reactivate`"]
 		}
 	},
 	{
@@ -197,7 +211,7 @@ const manifest = [
 assert.deepEqual(
 	discoveredRoutes,
 	manifest.map(({ route }) => route).sort(),
-	'Proxy manifest must cover exactly the 40 API proxy files'
+	'Proxy manifest must cover exactly the 41 API proxy files'
 );
 
 const methodBlock = (source, method) => {
@@ -357,6 +371,8 @@ const assertUiCallViaClient = (pageFile, clientFile, importName, pathFragment, m
  * re-asserted against the pages in 3B5, once the pages legitimately call it:
  *
  *   admin.ts: deactivateFacility  PATCH /api/v1/admin/facilities/:id/deactivate
+ *   admin.ts: reactivateFacility  PATCH /api/v1/admin/facilities/:id/reactivate
+ *   admin.ts: deleteFacility      DELETE /api/v1/admin/facilities/:id
  *   admin.ts: updateQueueTicketStatus PATCH /api/v1/admin/queues/:id/status
  *   admin.ts: updateAppointmentStatus PATCH /api/v1/admin/appointments/:id/status
  *   admin.ts: retryNotification / cancelNotification POST /api/v1/admin/notifications/:id/{op}
@@ -373,6 +389,12 @@ const assertUiCallViaClient = (pageFile, clientFile, importName, pathFragment, m
  */
 for (const [name, exportName, pathFragment, method] of [
 	['facility deactivate', 'deactivateFacility', '/api/v1/admin/facilities/${encodeURIComponent(id)}/deactivate', 'PATCH'],
+	// P-15: reactivate mirrors deactivate on a sibling path.
+	['facility reactivate', 'reactivateFacility', '/api/v1/admin/facilities/${encodeURIComponent(id)}/reactivate', 'PATCH'],
+	// P-15: delete shares its member path with updateFacility, so the
+	// fragment spans into the method line — otherwise indexOf would land
+	// on the PATCH call and the DELETE assertion could never pass.
+	['facility delete', 'deleteFacility', '`/api/v1/admin/facilities/${encodeURIComponent(id)}`, {\n\t\tmethod: \'DELETE\'', 'DELETE'],
 	['queue status', 'updateQueueTicketStatus', '/api/v1/admin/queues/${encodeURIComponent(id)}/status', 'PATCH'],
 	['appointment status', 'updateAppointmentStatus', '/api/v1/admin/appointments/${encodeURIComponent(id)}/status', 'PATCH'],
 	['notification retry/cancel', 'retryNotification', '/api/v1/admin/notifications/${encodeURIComponent(id)}/retry', 'POST'],

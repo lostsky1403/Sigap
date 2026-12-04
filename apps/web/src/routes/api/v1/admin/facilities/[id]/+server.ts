@@ -31,3 +31,7 @@ export const GET: RequestHandler = async (event) => {
 export const PATCH: RequestHandler = async (event) => {
 	return proxy(event.request, `/api/v1/admin/facilities/${encodeURIComponent(event.params.id ?? '')}`, event);
 };
+
+export const DELETE: RequestHandler = async (event) => {
+	return proxy(event.request, `/api/v1/admin/facilities/${encodeURIComponent(event.params.id ?? '')}`, event);
+};

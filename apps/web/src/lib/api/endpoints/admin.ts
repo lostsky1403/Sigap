@@ -123,6 +123,39 @@ export function deactivateFacility(
 	);
 }
 
+/**
+ * Reactivates a facility. P-15: deactivation is no longer one-way, so the
+ * reverse operation is PATCH on a sibling path, mirroring deactivate —
+ * same permission, same scope, same string-typed `is_active` response.
+ */
+export function reactivateFacility(
+	id: string,
+	signal?: AbortSignal
+): Promise<ApiResult<FacilityDeactivateResult>> {
+	return apiFetch<FacilityDeactivateResult>(
+		`/api/v1/admin/facilities/${encodeURIComponent(id)}/reactivate`,
+		{ method: 'PATCH', signal }
+	);
+}
+
+/**
+ * Deletes a facility. This is the one DELETE in the admin client, and it
+ * is guarded server-side: a facility with any child data (appointments,
+ * queue tickets, schedules, service units, practitioners, medical records,
+ * counters, role grants, audit rows, notifications) is refused with 409
+ * and a message naming what blocks it. Only a facility with zero history
+ * deletes — the "created by mistake" case.
+ */
+export function deleteFacility(
+	id: string,
+	signal?: AbortSignal
+): Promise<ApiResult<{ id: string }>> {
+	return apiFetch<{ id: string }>(`/api/v1/admin/facilities/${encodeURIComponent(id)}`, {
+		method: 'DELETE',
+		signal
+	});
+}
+
 /* ----------------------------- organizations ---------------------------- */
 
 /**

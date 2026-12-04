@@ -4,6 +4,8 @@ import {
 	createFacility,
 	createSchedule,
 	deactivateFacility,
+	deleteFacility,
+	reactivateFacility,
 	retryNotification,
 	updateAppointmentStatus,
 	updateFacility,
@@ -184,6 +186,41 @@ describe('T-3B5-04 facility mutation', () => {
 
 	it('carries no body on a deactivation', async () => {
 		await deactivateFacility('fac-1');
+		expect(lastBody()).toBeUndefined();
+	});
+
+	/**
+	 * P-15: reactivation is the reverse of deactivation — PATCH on the
+	 * sibling path, never POST, no body. The method matters for the same
+	 * reason as deactivation's: the SvelteKit proxy dispatches on method,
+	 * so a POST here would be a different endpoint.
+	 */
+	it('PATCHes a reactivation — never POST', async () => {
+		await reactivateFacility('fac-1');
+		expect(lastMethod()).toBe('PATCH');
+		expect(lastUrl()).toContain('/api/v1/admin/facilities/fac-1/reactivate');
+		expect(lastMethod()).not.toBe('POST');
+	});
+
+	it('carries no body on a reactivation', async () => {
+		await reactivateFacility('fac-1');
+		expect(lastBody()).toBeUndefined();
+	});
+
+	/**
+	 * P-15: delete is the one DELETE in the admin client. The verb is the
+	 * whole contract — a PATCH here would update the facility instead of
+	 * deleting it, and the server-side 409 guard only runs on DELETE.
+	 */
+	it('DELETEs a facility — never PATCH', async () => {
+		await deleteFacility('fac-1');
+		expect(lastMethod()).toBe('DELETE');
+		expect(lastUrl()).toContain('/api/v1/admin/facilities/fac-1');
+		expect(lastMethod()).not.toBe('PATCH');
+	});
+
+	it('carries no body on a delete', async () => {
+		await deleteFacility('fac-1');
 		expect(lastBody()).toBeUndefined();
 	});
 
