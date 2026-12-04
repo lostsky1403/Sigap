@@ -11,7 +11,9 @@
 	import {
 		createFacility,
 		deactivateFacility,
+		deleteFacility,
 		listFacilities,
+		reactivateFacility,
 		updateFacility
 	} from '$lib/api/endpoints/admin';
 	import { facilityStateLabel, isFacilityActive } from '$lib/admin/facilityState';
@@ -22,6 +24,8 @@
 		type FacilityFormValues
 	} from '$lib/admin/facilityForm';
 	import { runAdminMutation } from '$lib/admin/adminMutation';
+	import { announce } from '$lib/admin/announcer';
+	import { pushToast } from '$lib/admin/toastStore';
 	import { applyBedUpdated, createBedEventStream } from '$lib/admin/bedEvents';
 	import type { BedEventStream } from '$lib/admin/bedEvents';
 	import { formatNumber, formatRelativeTime } from '$lib/domain/format';
@@ -45,11 +49,14 @@
 	 *  1. The inactive state is a LABEL plus a colour, never a colour alone. A
 	 *     greyed-out row tells a colour-blind operator nothing; "Nonaktif" does.
 	 *
-	 *  2. Deactivation is ONE-WAY. The backend flips `is_active` to false and
-	 *     retains the row, and there is no reverse operation. The UI states that
-	 *     plainly, because an operator who believes a facility can be reactivated
-	 *     will confidently tell a clinic it can reopen — a false promise made to a
-	 *     third party about a system they do not own.
+	 *  2. Deactivation is REVERSIBLE since P-15. The backend flips
+	 *     `is_active` back to true on PATCH .../reactivate, and the UI states
+	 *     that plainly, because an operator who believes a facility can never
+	 *     reopen will confidently tell a clinic it cannot — a false promise
+	 *     made to a third party about a system they do not own. Delete is
+	 *     the guarded one: the server refuses with 409 when the facility
+	 *     has any child data, so a "Hapus" button never silently destroys
+	 *     history.
 	 */
 	let facilities: AdminFacility[] = [];
 	let loading = true;
@@ -137,6 +144,16 @@
 	let deactivateTarget: AdminFacility | null = null;
 	let deactivating = false;
 	let deactivateError = '';
+
+	/** The facility awaiting reactivation confirmation, or null. */
+	let reactivateTarget: AdminFacility | null = null;
+	let reactivating = false;
+	let reactivateError = '';
+
+	/** The facility awaiting delete confirmation, or null. */
+	let deleteTarget: AdminFacility | null = null;
+	let deleting = false;
+	let deleteError = '';
 
 	/** The unedited form values, so an update can send only what changed. */
 	let pristine: FacilityFormValues = blankFacility();
@@ -296,19 +313,112 @@
 	 * share.
 	 *
 	 * §10 requires the dialog to state the approved public impact. It does, and
-	 * it does not soften it: the facility stops appearing for citizens, and
-	 * nothing in the product can undo that. An operator who has to be told this
-	 * by a colleague after the fact has been given a false impression.
+	 * it states the reversal too: the facility stops appearing for citizens,
+	 * and the operator can reactivate it from this same table.
 	 */
 	$: deactivateDescription = deactivateTarget
-		? `${deactivateTarget.name} akan dinonaktifkan permanen. Setelah itu, faskes ini tidak lagi muncul untuk warga. Tindakan ini tidak dapat dibatalkan dan tidak ada cara mengaktifkan kembali fasilitas yang sudah dinonaktifkan.`
+		? `${deactivateTarget.name} akan dinonaktifkan. Setelah itu, faskes ini tidak lagi muncul untuk warga. Faskes ini bisa diaktifkan kembali kapan saja dari tabel ini.`
+		: '';
+
+	function requestReactivate(facility: AdminFacility) {
+		reactivateError = '';
+		reactivateTarget = facility;
+	}
+
+	function dismissReactivate() {
+		reactivateTarget = null;
+		reactivateError = '';
+	}
+
+	async function confirmReactivate() {
+		const target = reactivateTarget;
+		if (!target) return;
+		reactivating = true;
+		reactivateError = '';
+
+		const outcome = await runAdminMutation(
+			() => reactivateFacility(target.id),
+			{
+				subject: target.name,
+				fromLabel: 'nonaktif',
+				toLabel: 'aktif',
+				noun: 'Fasilitas',
+				reload: reloadFacilities
+			},
+			hasSession
+		);
+
+		reactivating = false;
+
+		if (outcome.ok) {
+			reactivateTarget = null;
+			return;
+		}
+
+		if (outcome.failure) {
+			reactivateError = outcome.failure.message;
+		}
+	}
+
+	$: reactivateDescription = reactivateTarget
+		? `${reactivateTarget.name} akan diaktifkan kembali dan muncul untuk warga.`
+		: '';
+
+	function requestDelete(facility: AdminFacility) {
+		deleteError = '';
+		deleteTarget = facility;
+	}
+
+	function dismissDelete() {
+		deleteTarget = null;
+		deleteError = '';
+	}
+
+	/**
+	 * Delete does NOT go through runAdminMutation: its success message is a
+	 * state transition ("dipindahkan dari X ke Y"), and deletion has no
+	 * destination state to name. The three obligations that helper exists
+	 * for — reload, announce, toast on success; the backend's message
+	 * verbatim inline on failure — are done here directly, so a 409 naming
+	 * the blocking data stays on screen instead of disappearing in a toast.
+	 */
+	async function confirmDelete() {
+		const target = deleteTarget;
+		if (!target) return;
+		deleting = true;
+		deleteError = '';
+
+		const result = await deleteFacility(target.id);
+
+		deleting = false;
+
+		if (result.ok) {
+			await reloadFacilities();
+			const message = `Fasilitas ${target.name} dihapus.`;
+			announce(message);
+			pushToast(message, { title: 'Perubahan tersimpan' });
+			deleteTarget = null;
+			return;
+		}
+
+		// The dialog closes and the refusal is shown inline on the page,
+		// where it stays readable. Leaving the dialog open would hide the
+		// error behind the modal overlay — the operator would see a spinner
+		// stop and nothing else, and would have to guess why the facility
+		// is still there.
+		deleteTarget = null;
+		deleteError = result.error.message;
+	}
+
+	$: deleteDescription = deleteTarget
+		? `${deleteTarget.name} akan dihapus permanen. Hapus hanya bisa bila faskes ini belum punya janji temu, tiket antrean, jadwal, unit layanan, praktisi, rekam medis, atau riwayat lain — bila sudah ada, server menolak dan faskes tetap ada. Bila ragu, nonaktifkan saja.`
 		: '';
 </script>
 
 <div class="sigap-admin-page">
 	<AdminPageHeader
 		title="Fasilitas"
-		subtitle="Fasilitas dalam lingkup akses Anda. Penonaktifan bersifat permanen dan tidak dapat dibatalkan."
+		subtitle="Fasilitas dalam lingkup akses Anda. Fasilitas nonaktif bisa diaktifkan kembali; hapus hanya bisa untuk faskes tanpa riwayat."
 	>
 		<svelte:fragment slot="aside">
 			<!--
@@ -403,9 +513,9 @@
 							<!--
 								Stated on the row itself rather than only in a legend, because
 								the operator reading this specific row is the one who needs to
-								know it cannot be undone.
+								know it can come back.
 							-->
-							<span class="sigap-facility-row__permanent">Penonaktifan bersifat permanen.</span>
+							<span class="sigap-facility-row__inactive-note">Nonaktif — bisa diaktifkan kembali.</span>
 						{/if}
 					</td>
 					<td class="sigap-facility-row__actions">
@@ -418,13 +528,10 @@
 							Ubah
 						</button>
 						<!--
-							NO REACTIVATE ACTION, and the absence is the point.
-
-							The backend has no reverse operation, so a "Aktifkan" button here
-							would be a control that exists only to fail. The condition is
-							`active`, not a permission check: an already-inactive facility
-							simply has nothing left to deactivate, and showing the operator a
-							second identical action would imply a second outcome exists.
+							P-15: deactivation is reversible, so an inactive row gets an
+							"Aktifkan" button instead of nothing. The condition is
+							still `active`, not a permission check: the button shown
+							is the one whose outcome exists for this row's state.
 						-->
 						{#if active}
 							<button
@@ -435,15 +542,40 @@
 							>
 								Nonaktifkan
 							</button>
+						{:else}
+							<button
+								type="button"
+								class="sigap-facility-row__reactivate"
+								style:border-radius={RADIUS.control}
+								on:click={() => requestReactivate(facility)}
+							>
+								Aktifkan
+							</button>
 						{/if}
+						<!--
+							Delete is offered on every row: the server decides, with
+							409, whether this facility has history. An active
+							facility created by mistake deletes fine; one with
+							appointments does not, and the refusal names what
+							blocks it.
+						-->
+						<button
+							type="button"
+							class="sigap-facility-row__delete"
+							style:border-radius={RADIUS.control}
+							on:click={() => requestDelete(facility)}
+						>
+							Hapus
+						</button>
 					</td>
 				</tr>
 			{/each}
 		</DataTable>
 
 		<p class="sigap-facility-row__note">
-			Menampilkan {formatNumber(facilities.length)} fasilitas. Penonaktifan mengubah status
-			menjadi nonaktif secara permanen; fasilitas tidak dapat diaktifkan kembali.
+			Menampilkan {formatNumber(facilities.length)} fasilitas. Fasilitas nonaktif bisa
+			diaktifkan kembali; hapus hanya berhasil bila faskes belum punya janji, tiket,
+			jadwal, atau riwayat lain.
 		</p>
 	</AdminReadState>
 </div>
@@ -475,9 +607,9 @@
 
 	§10's exact requirement is that this states the public impact — "faskes ini
 	tidak lagi muncul untuk warga" — and it does, in `deactivateDescription`. The
-	dialog is required rather than optional because the backend has no reverse
-	operation: there is no undo, no confirmation-after, and no way for the
-	operator to discover the mistake later except by being told.
+	dialog is required rather than optional because the mistake is easy to make
+	from the table: without it, one click would take a clinic off the public
+	catalog with no chance to catch the wrong row first.
 -->
 <AdminConfirmDialog
 	open={deactivateTarget !== null}
@@ -491,10 +623,50 @@
 	onConfirm={confirmDeactivate}
 />
 
+<AdminConfirmDialog
+	open={reactivateTarget !== null}
+	title="Aktifkan kembali fasilitas?"
+	description={reactivateDescription}
+	confirmLabel="Ya, aktifkan"
+	cancelLabel="Batal"
+	confirmVariant="primary"
+	busy={reactivating}
+	onCancel={dismissReactivate}
+	onConfirm={confirmReactivate}
+/>
+
+<!--
+	The delete confirmation.
+
+	Delete is the one action here that cannot be undone, so the dialog states
+	the guard, not just the consequence: the server refuses when the facility
+	has any history, and the refusal — not a silent success — is what the
+	operator will see for a facility that already served patients.
+-->
+<AdminConfirmDialog
+	open={deleteTarget !== null}
+	title="Hapus fasilitas?"
+	description={deleteDescription}
+	confirmLabel="Ya, hapus"
+	cancelLabel="Batal"
+	confirmVariant="danger"
+	busy={deleting}
+	onCancel={dismissDelete}
+	onConfirm={confirmDelete}
+/>
+
 <AdminMutationFeedback />
 
 {#if deactivateError}
 	<p class="sigap-admin-inline-error" role="alert">{deactivateError}</p>
+{/if}
+
+{#if reactivateError}
+	<p class="sigap-admin-inline-error" role="alert">{reactivateError}</p>
+{/if}
+
+{#if deleteError}
+	<p class="sigap-admin-inline-error" role="alert">{deleteError}</p>
 {/if}
 
 <style>
@@ -546,7 +718,9 @@
 	}
 
 	.sigap-facility-row__edit,
-	.sigap-facility-row__deactivate {
+	.sigap-facility-row__deactivate,
+	.sigap-facility-row__reactivate,
+	.sigap-facility-row__delete {
 		/* The frozen compact admin control height. A 32px row action is a third
 		   density the system does not have, and e2e/admin-table-density.spec.ts
 		   asserts row action controls stay at or above 36px. */
@@ -572,8 +746,24 @@
 		margin-left: var(--sigap-space-2);
 	}
 
+	.sigap-facility-row__reactivate {
+		color: var(--sigap-primary);
+		background-color: var(--sigap-surface);
+		border: 1px solid var(--sigap-border);
+		margin-left: var(--sigap-space-2);
+	}
+
+	.sigap-facility-row__delete {
+		color: var(--sigap-danger);
+		background-color: var(--sigap-surface);
+		border: 1px solid var(--sigap-border);
+		margin-left: var(--sigap-space-2);
+	}
+
 	.sigap-facility-row__edit:focus-visible,
-	.sigap-facility-row__deactivate:focus-visible {
+	.sigap-facility-row__deactivate:focus-visible,
+	.sigap-facility-row__reactivate:focus-visible,
+	.sigap-facility-row__delete:focus-visible {
 		outline: 2px solid var(--sigap-primary);
 		outline-offset: 2px;
 	}
@@ -639,7 +829,7 @@
 		white-space: nowrap;
 	}
 
-	.sigap-facility-row__permanent {
+	.sigap-facility-row__inactive-note {
 		display: block;
 		margin-top: 1px;
 		font-size: var(--sigap-type-micro);

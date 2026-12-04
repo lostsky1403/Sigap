@@ -95,6 +95,7 @@ async fn generate(
 ) -> sigap_queue_engine::queue_engine::GenerateQueueResponse {
     let req = GenerateQueueRequest {
         facility_id: facility_id.to_string(),
+        check_in_existing_appointment: false,
         patient: Some(PatientInfo {
             full_name: "Regression Test Patient".to_string(),
             phone: phone.to_string(),

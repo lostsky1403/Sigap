@@ -52,6 +52,9 @@ var Registry = []Route{
 	{Method: http.MethodGet, Path: "/api/v1/admin/facilities/", Prefix: true, RequiredPolicy: "facility.read"},
 	{Method: http.MethodPost, Path: "/api/v1/admin/facilities", RequiredPolicy: "facility.manage"},
 	{Method: http.MethodPatch, Path: "/api/v1/admin/facilities/", Prefix: true, RequiredPolicy: "facility.manage"},
+	// P-15: the guarded delete. PATCH covers /reactivate via the prefix
+	// rule above; DELETE needs its own entry or DenyByDefault 401s it.
+	{Method: http.MethodDelete, Path: "/api/v1/admin/facilities/", Prefix: true, RequiredPolicy: "facility.manage"},
 	{Method: http.MethodGet, Path: "/api/v1/admin/queues", RequiredPolicy: "queue.read"},
 	{Method: http.MethodGet, Path: "/api/v1/admin/queues/", Prefix: true, RequiredPolicy: "queue.read"},
 	{Method: http.MethodPatch, Path: "/api/v1/admin/queues/", Prefix: true, RequiredPolicy: "queue.manage"},

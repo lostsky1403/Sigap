@@ -16,6 +16,16 @@ service QueueEngine {
 message GenerateQueueRequest {
   string facility_id = 1;
   PatientInfo patient = 2;
+  // Set ONLY by a check-in of an appointment that already exists (citizen
+  // POST /check-in or counter check-in of a scheduled appointment): the
+  // appointment was created while the facility was active, so deactivating
+  // the facility afterwards must not strand it without a queue number.
+  // The Go caller sets this only after it has atomically verified the
+  // appointment (id + check-in code + status='scheduled'), so the flag is
+  // proof of a pre-existing appointment, not a bypass. New bookings and
+  // walk-ins never set it: the engine still rejects generation for an
+  // inactive facility (NotFound "Fasilitas tidak aktif") when it is false.
+  bool check_in_existing_appointment = 3;
 }
 
 message PatientInfo {

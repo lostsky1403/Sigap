@@ -2,7 +2,8 @@ import type { Locator, Page } from '@playwright/test';
 import { expect, test } from './support/test';
 
 /**
- * Phase 3B5 §9/§10: facility create, update, and one-way deactivation.
+ * Phase 3B5 §9/§10: facility create, update, reversible deactivation, and
+ * guarded delete (P-15).
  *
  * WHY THIS IS A SEPARATE FILE FROM admin-mutations.spec.ts
  *
@@ -14,10 +15,10 @@ import { expect, test } from './support/test';
  * "Fasilitas tidak ditemukan." otherwise. That is deliberate: creating a
  * facility mints a resource no facility-scoped administrator could be
  * responsible for, so only an actor holding an unscoped `super_admin`
- * assignment may do it. Update and deactivate differ — they go through
- * `AuthorizeFacilityMutation`, which needs an in-scope facility AND
- * permission-at-that-facility, so a `facility_admin` may change a facility
- * inside its own scope.
+ * assignment may do it. Update, deactivate, reactivate, and delete differ —
+ * they go through `AuthorizeFacilityMutation`, which needs an in-scope
+ * facility AND permission-at-that-facility, so a `facility_admin` may change
+ * a facility inside its own scope.
  *
  * The consequence for the E2E is that one actor cannot cover both halves:
  *
@@ -25,7 +26,8 @@ import { expect, test } from './support/test';
  *     demo facility, so it can update and deactivate there but can never
  *     create. It is also the WRONG actor to deactivate: the demo facility is
  *     load-bearing for the queue, appointment, and schedule suites, and
- *     deactivation is one-way with no reverse operation.
+ *     deactivating it — even though reactivation now exists — would still
+ *     take it out of the public catalog while the other suites run.
  *   - `local-global-super-admin` holds `super_admin` with a NULL facility, so
  *     it is the only seeded subject that can create a facility — and creating
  *     a DISPOSABLE one is what lets the deactivation test run without
@@ -194,6 +196,9 @@ const CREATED_NAME = `Klinik E2E Sementara ${SAFE_RUN_TAG}`;
 /** The facility after the update test renames it. */
 const RENAMED_NAME = `Klinik E2E Diperbarui ${SAFE_RUN_TAG}`;
 
+/** The second facility this run creates, to prove delete refuses history. */
+const BLOCKED_NAME = `Klinik E2E Beriwayat ${SAFE_RUN_TAG}`;
+
 async function gotoAdmin(page: Page, path: string) {
 	await page.goto(path);
 	await expect(page.getByRole('heading', { level: 1 })).toBeVisible(SETTLE);
@@ -225,7 +230,7 @@ async function facilityByShortCode(
 	return data.find((facility) => facility.short_code === code);
 }
 
-test.describe('T-3B5-04 facility create, update, and one-way deactivate', () => {
+test.describe('T-3B5-04 facility create, update, reversible deactivate, and guarded delete', () => {
 	test.use({ viewport: DESKTOP });
 
 	/**
@@ -436,7 +441,7 @@ test.describe('T-3B5-04 facility create, update, and one-way deactivate', () => 
 		expect(injected, 'the rejected value must not reach the database').toHaveLength(0);
 	});
 
-	test('deactivates with PATCH, is one-way, and states the public impact', async ({ page }) => {
+	test('deactivates with PATCH, is reversible, and states the public impact', async ({ page }) => {
 		test.skip(!CAN_CREATE, 'depends on the facility the create test made');
 
 		await gotoAdmin(page, '/admin/facilities');
@@ -458,24 +463,27 @@ test.describe('T-3B5-04 facility create, update, and one-way deactivate', () => 
 		await expect(modal).toBeVisible(SETTLE);
 
 		// §10's exact requirement: the dialog states the approved public impact,
-		// in the words a resident would recognise, and says the action is final.
+		// in the words a resident would recognise, and since P-15 says the
+		// action can be reversed. An operator who reads "tidak dapat
+		// dibatalkan" here would believe a lie about the product.
 		await expect(modal).toContainText('tidak lagi muncul untuk warga');
-		await expect(modal).toContainText('tidak dapat dibatalkan');
+		await expect(modal).toContainText('bisa diaktifkan kembali');
 
 		await modal.getByRole('button', { name: 'Ya, nonaktifkan' }).click();
 		await expect(modal).toHaveCount(0, SETTLE);
 
 		expect(methods, 'deactivation must use PATCH').toEqual(['PATCH']);
 
-		// The inactive state renders, with the one-way consequence on the row.
+		// The inactive state renders, with the reverse action on the row.
 		const inactive = table.locator('tr', { has: page.getByText(RENAMED_NAME) }).first();
 		await expect(inactive).toContainText('Nonaktif', { timeout: SETTLE.timeout });
-		await expect(inactive).toContainText('Penonaktifan bersifat permanen', SETTLE);
+		await expect(inactive).toContainText('bisa diaktifkan kembali', SETTLE);
 
-		// ONE-WAY. There is no reverse operation, so a reactivate control would
-		// be a button that exists only to fail.
+		// REVERSIBLE since P-15. The "Nonaktifkan" button is gone because the
+		// facility is already inactive; the "Aktifkan" button is present
+		// because reactivation exists.
 		await expect(inactive.getByRole('button', { name: 'Nonaktifkan' })).toHaveCount(0);
-		await expect(inactive.getByRole('button', { name: /Aktifkan/i })).toHaveCount(0);
+		await expect(inactive.getByRole('button', { name: 'Aktifkan', exact: true })).toHaveCount(1);
 
 		// The state came from a re-read, not from the response body. The handler
 		// returns `is_active` as the STRING "false" (it builds a map[string]string),
@@ -510,6 +518,165 @@ test.describe('T-3B5-04 facility create, update, and one-way deactivate', () => 
 		expect(names, 'a deactivated facility must not be offered to residents').not.toContain(
 			RENAMED_NAME
 		);
+	});
+
+	test('reactivates with PATCH and returns the facility to service', async ({ page }) => {
+		test.skip(!CAN_CREATE, 'depends on the facility the deactivate test changed');
+
+		await gotoAdmin(page, '/admin/facilities');
+		const table = page.locator('table');
+		await expect(table.locator('tbody tr').first()).toBeVisible(SETTLE);
+
+		const methods: string[] = [];
+		page.on('request', (request) => {
+			if (request.url().includes('/reactivate')) methods.push(request.method());
+		});
+
+		const row = table.locator('tr', { has: page.getByText(RENAMED_NAME) }).first();
+		await expect(row).toBeVisible(SETTLE);
+		await row.getByRole('button', { name: 'Aktifkan', exact: true }).click();
+
+		const modal = dialog(page);
+		await expect(modal).toBeVisible(SETTLE);
+		await expect(modal).toContainText('akan diaktifkan kembali');
+
+		await modal.getByRole('button', { name: 'Ya, aktifkan' }).click();
+		await expect(modal).toHaveCount(0, SETTLE);
+
+		expect(methods, 'reactivation must use PATCH').toEqual(['PATCH']);
+
+		// The row flips back, and the deactivate button returns with it.
+		const active = table.locator('tr', { has: page.getByText(RENAMED_NAME) }).first();
+		await expect(active).toContainText('Aktif', { timeout: SETTLE.timeout });
+		await expect(active.getByRole('button', { name: 'Nonaktifkan' })).toHaveCount(1);
+		await expect(active.getByRole('button', { name: 'Aktifkan', exact: true })).toHaveCount(0);
+
+		const reloaded = await facilityByShortCode(page, shortCode());
+		expect(reloaded, 'the reactivated facility must be readable back').toBeTruthy();
+		expect(reloaded!.is_active, 'the server really reactivated it').toBe(true);
+		expect(
+			typeof reloaded!.is_active,
+			'the re-read yields a real boolean, not the string "true"'
+		).toBe('boolean');
+
+		// The catalog offers it again.
+		const catalog = await page.request.get('/api/v1/public/facilities');
+		expect(catalog.ok()).toBe(true);
+		const names = ((await catalog.json()).data as Array<{ name: string }>).map(
+			(facility) => facility.name
+		);
+		expect(names, 'a reactivated facility must be offered to residents again').toContain(
+			RENAMED_NAME
+		);
+
+		const live = announcer(page);
+		await expect(live).toHaveAttribute('aria-live', 'polite');
+		await expect(live).toContainText(/Fasilitas/i, { timeout: SETTLE.timeout });
+		await expect(page.locator('.sigap-toast')).toBeVisible(SETTLE);
+	});
+
+	test('deletes a facility with no history from the table', async ({ page }) => {
+		test.skip(!CAN_CREATE, 'depends on the facility the reactivate test changed');
+
+		await gotoAdmin(page, '/admin/facilities');
+		const table = page.locator('table');
+		await expect(table.locator('tbody tr').first()).toBeVisible(SETTLE);
+
+		const methods: string[] = [];
+		page.on('request', (request) => {
+			// The member path only; the list reload is GET /admin/facilities
+			// with no trailing slash, so it is not captured.
+			if (
+				request.url().includes('/admin/facilities/') &&
+				!request.url().includes('/deactivate') &&
+				!request.url().includes('/reactivate')
+			) {
+				methods.push(request.method());
+			}
+		});
+
+		const row = table.locator('tr', { has: page.getByText(RENAMED_NAME) }).first();
+		await expect(row).toBeVisible(SETTLE);
+		await row.getByRole('button', { name: 'Hapus' }).click();
+
+		const modal = dialog(page);
+		await expect(modal).toBeVisible(SETTLE);
+		await expect(modal).toContainText('dihapus permanen');
+
+		await modal.getByRole('button', { name: 'Ya, hapus' }).click();
+		await expect(modal).toHaveCount(0, SETTLE);
+
+		expect(methods, 'delete must use DELETE').toEqual(['DELETE']);
+
+		// The row is gone, and the re-read proves the server deleted it rather
+		// than the page hiding it.
+		await expect(table.locator('tr', { has: page.getByText(RENAMED_NAME) })).toHaveCount(0);
+		const gone = await facilityByShortCode(page, shortCode());
+		expect(gone, 'the deleted facility must be gone from the server list').toBeUndefined();
+
+		const live = announcer(page);
+		await expect(live).toHaveAttribute('aria-live', 'polite');
+		await expect(live).toContainText(/dihapus/i, { timeout: SETTLE.timeout });
+		await expect(page.locator('.sigap-toast')).toBeVisible(SETTLE);
+	});
+
+	test('refuses to delete a facility with history, and says what blocks it', async ({ page }) => {
+		test.skip(!CAN_CREATE, 'the delete guard needs a facility this actor can create');
+
+		// A second disposable facility. The first one is gone by now, so the
+		// run's short code is free again.
+		await gotoAdmin(page, '/admin/facilities');
+		await expect(page.locator('table tbody tr').first()).toBeVisible(SETTLE);
+
+		await page.getByRole('button', { name: 'Fasilitas baru' }).click();
+		const createModal = dialog(page);
+		await expect(createModal).toBeVisible(SETTLE);
+
+		await createModal.getByLabel('Nama fasilitas').fill(BLOCKED_NAME);
+		await createModal.getByLabel('Tipe').selectOption('puskesmas');
+		await createModal.getByLabel('Jalan').fill('Jl. Uji Otomatis No. 2');
+		await createModal.getByLabel('Kecamatan').fill('Cibinong');
+		await createModal.getByLabel('Kabupaten/Kota').fill('Bogor');
+		await createModal.getByLabel('Provinsi').fill('Jawa Barat');
+		await createModal.getByLabel('Nomor telepon').fill('08123456789');
+		await createModal.getByLabel('Total tempat tidur').fill('4');
+		await createModal.getByLabel('Tempat tidur tersedia').fill('2');
+		await createModal.getByLabel('Kode singkat').fill(shortCode());
+
+		await createModal.getByRole('button', { name: 'Simpan', exact: true }).click();
+		await expect(createModal).toHaveCount(0, SETTLE);
+
+		const created = await facilityByShortCode(page, shortCode());
+		expect(created, 'the second facility must be readable back').toBeTruthy();
+
+		// Give it history: one service unit. The facility can no longer be
+		// deleted, and the guard must name the unit in its refusal.
+		const unit = await page.request.post('/api/v1/admin/service-units', {
+			data: { facility_id: created!.id, name: 'Poli Umum' }
+		});
+		expect(unit.ok(), 'the service unit must be created').toBe(true);
+
+		const table = page.locator('table');
+		const row = table.locator('tr', { has: page.getByText(BLOCKED_NAME) }).first();
+		await expect(row).toBeVisible(SETTLE);
+		await row.getByRole('button', { name: 'Hapus' }).click();
+
+		const modal = dialog(page);
+		await expect(modal).toBeVisible(SETTLE);
+		await modal.getByRole('button', { name: 'Ya, hapus' }).click();
+		await expect(modal).toHaveCount(0, SETTLE);
+
+		// The refusal stays on screen as inline text, naming what blocks the
+		// delete and pointing at deactivation instead. A toast would
+		// disappear; this must not.
+		await expect(page.locator('.sigap-admin-inline-error')).toBeVisible(SETTLE);
+		await expect(page.locator('.sigap-admin-inline-error')).toContainText('unit layanan');
+		await expect(page.locator('.sigap-admin-inline-error')).toContainText('Nonaktifkan');
+
+		// Nothing was deleted.
+		await expect(table.locator('tr', { has: page.getByText(BLOCKED_NAME) })).toHaveCount(1);
+		const stillThere = await facilityByShortCode(page, shortCode());
+		expect(stillThere, 'the guarded facility must survive the refused delete').toBeTruthy();
 	});
 
 	/* --------------------------- §11 dialog accessibility --------------------------- */

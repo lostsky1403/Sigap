@@ -60,7 +60,16 @@ pub async fn generate_queue_number_tx(
         .await
         .map_err(|e| Status::internal(format!("gagal memulai transaksi: {}", e)))?;
 
-    // 1. Validate facility (active)
+    // 1. Validate facility. The active gate below has ONE exception: a
+    // check-in of an appointment that already exists. The appointment was
+    // created while the facility was active, so deactivating the facility
+    // afterwards must not strand it without a queue number (P-15). The
+    // caller proves the appointment exists — the Go API sets
+    // check_in_existing_appointment only after it has atomically verified
+    // the appointment (id + check-in code + status='scheduled') — so the
+    // flag is proof of a pre-existing appointment, not a bypass. Every
+    // other caller (new bookings, walk-ins) sends false, and generation
+    // for an inactive facility is still refused for them.
     let facility_row: Option<(Uuid, Option<String>, bool)> =
         sqlx::query_as("SELECT id, short_code, is_active FROM facilities WHERE id = $1")
             .bind(facility_id)
@@ -68,11 +77,13 @@ pub async fn generate_queue_number_tx(
             .await
             .map_err(|e| Status::internal(format!("query facility gagal: {}", e)))?;
 
-    let (_fac_id, short_code_opt, _is_active) = match facility_row {
-        Some(row) if row.2 => row,
-        Some(_) => return Err(Status::not_found("Fasilitas tidak aktif")),
+    let (_fac_id, short_code_opt, is_active) = match facility_row {
+        Some(row) => row,
         None => return Err(Status::not_found("Fasilitas tidak ditemukan")),
     };
+    if !is_active && !req.check_in_existing_appointment {
+        return Err(Status::not_found("Fasilitas tidak aktif"));
+    }
     let short_code = short_code_opt.unwrap_or_else(|| "FSK".to_string());
 
     // 2. Get or create patient by phone (unique)

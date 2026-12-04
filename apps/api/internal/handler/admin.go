@@ -92,27 +92,27 @@ func (h *AdminHandler) WithFacilityGrantResolver(r auth.FacilityGrantResolver) *
 // --- Facility response types ---
 
 type facilityResponse struct {
-	ID            string     `json:"id"`
-	Name          string     `json:"name"`
-	Type          string     `json:"type"`
-	Address       string     `json:"address"`
-	Kecamatan     string     `json:"kecamatan"`
-	KabupatenKota string     `json:"kabupaten_kota"`
-	Provinsi      string     `json:"provinsi"`
-	Phone         string     `json:"phone"`
-	TotalBeds     int        `json:"total_beds"`
-	AvailableBeds int        `json:"available_beds"`
-	IsActive      bool       `json:"is_active"`
-	ShortCode     string     `json:"short_code"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Type          string `json:"type"`
+	Address       string `json:"address"`
+	Kecamatan     string `json:"kecamatan"`
+	KabupatenKota string `json:"kabupaten_kota"`
+	Provinsi      string `json:"provinsi"`
+	Phone         string `json:"phone"`
+	TotalBeds     int    `json:"total_beds"`
+	AvailableBeds int    `json:"available_beds"`
+	IsActive      bool   `json:"is_active"`
+	ShortCode     string `json:"short_code"`
 	// Latitude/Longitude are nil when the facility has no coordinates (it
 	// then cannot appear in /facilities/nearby). IsDemo marks demo/synthetic
 	// rows: the public catalog and /facilities/nearby exclude them by
 	// default, and operators onboard real facilities with is_demo = false.
-	Latitude      *float64   `json:"latitude,omitempty"`
-	Longitude     *float64   `json:"longitude,omitempty"`
-	IsDemo        bool       `json:"is_demo"`
-	CreatedAt     *time.Time `json:"created_at,omitempty"`
-	UpdatedAt     *time.Time `json:"updated_at,omitempty"`
+	Latitude  *float64   `json:"latitude,omitempty"`
+	Longitude *float64   `json:"longitude,omitempty"`
+	IsDemo    bool       `json:"is_demo"`
+	CreatedAt *time.Time `json:"created_at,omitempty"`
+	UpdatedAt *time.Time `json:"updated_at,omitempty"`
 	// BedsUpdatedAt is facilities.last_updated: the moment the bed counts
 	// were last changed. It is the only honest freshness signal for the
 	// numbers — updated_at moves on any edit (name, phone, ...), so it
@@ -657,6 +657,252 @@ func (h *AdminHandler) DeactivateFacility(w http.ResponseWriter, r *http.Request
 	h.logAccess(r, actor, "facility.deactivated", "ok", id)
 }
 
+// ReactivateFacility handles PATCH /api/v1/admin/facilities/{id}/reactivate.
+// Requires facility.manage permission. The reverse of DeactivateFacility:
+// sets is_active=true.
+//
+// P-15: deactivation is no longer one-way. An operator who deactivated a
+// facility by mistake — or a clinic that reopens — can undo it from the
+// same table, instead of the row being stranded inactive forever. The
+// reactivation itself is idempotent: reactivating an already-active
+// facility answers 200 with the state as it stands, mirroring
+// DeactivateFacility on an already-inactive one.
+func (h *AdminHandler) ReactivateFacility(w http.ResponseWriter, r *http.Request) {
+	actor := identity.ActorFromContext(r.Context())
+	id := extractFacilityID(r.URL.Path)
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "ID fasilitas tidak valid.")
+		h.logAccess(r, actor, "facility.reactivated", "error", "missing id")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	scope := auth.FacilityScopeForActor(ctx, actor, h.scopeResolver)
+	if scope.Err != nil || (!scope.Unrestricted && len(scope.IDs) == 0) {
+		detail := "no facilities in scope"
+		if scope.Err != nil {
+			detail = "scope resolution failed"
+		}
+		writeError(w, http.StatusNotFound, "Fasilitas tidak ditemukan.")
+		h.logAccess(r, actor, "facility.reactivated", "error", detail)
+		return
+	}
+
+	targetFacility, err := uuid.Parse(id)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "ID fasilitas tidak valid.")
+		h.logAccess(r, actor, "facility.reactivated", "error", "invalid facility id")
+		return
+	}
+	if decision := auth.AuthorizeFacilityMutation(actor, scope, "facility.manage", targetFacility); !decision.Allowed {
+		writeError(w, http.StatusNotFound, "Fasilitas tidak ditemukan.")
+		h.logAccess(r, actor, "facility.reactivated", "not_found", decision.Reason)
+		return
+	}
+
+	query := `UPDATE facilities SET is_active = true, updated_at = NOW() WHERE id = $1`
+	args := []any{id}
+	if !scope.Unrestricted {
+		query += " AND id = ANY($2)"
+		args = append(args, scope.IDs)
+	}
+
+	res, err := h.pool.Exec(ctx, query, args...)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Gagal mengaktifkan kembali fasilitas.")
+		h.logAccess(r, actor, "facility.reactivated", "error", err.Error())
+		return
+	}
+	if res.RowsAffected() == 0 {
+		writeError(w, http.StatusNotFound, "Fasilitas tidak ditemukan.")
+		h.logAccess(r, actor, "facility.reactivated", "not_found", id)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"data":    map[string]string{"id": id, "is_active": "true"},
+	})
+	h.logAccess(r, actor, "facility.reactivated", "ok", id)
+}
+
+// facilityChildCounts is one count per table that references facilities,
+// used by the delete guard. Every table is counted, including the
+// SET NULL ones (audit_events, notification_outbox): deleting would sever
+// their facility link, and a facility with an audit trail is history,
+// not a mistake.
+type facilityChildCounts struct {
+	appointments, queueTickets, schedules, serviceUnits, practitioners,
+	medicalRecords, counters, roleGrants, auditEvents, notifications int
+}
+
+// describeBlockingChildren names, in Indonesian, the child data that blocks
+// a facility delete. Empty means nothing blocks it.
+func describeBlockingChildren(c facilityChildCounts) string {
+	parts := []string{}
+	add := func(n int, singular, plural string) {
+		if n <= 0 {
+			return
+		}
+		if n == 1 {
+			parts = append(parts, fmt.Sprintf("1 %s", singular))
+		} else {
+			parts = append(parts, fmt.Sprintf("%d %s", n, plural))
+		}
+	}
+	add(c.appointments, "janji temu", "janji temu")
+	add(c.queueTickets, "tiket antrean", "tiket antrean")
+	add(c.schedules, "jadwal", "jadwal")
+	add(c.serviceUnits, "unit layanan", "unit layanan")
+	add(c.practitioners, "praktisi", "praktisi")
+	add(c.medicalRecords, "rekam medis", "rekam medis")
+	add(c.counters, "penghitung antrean harian", "penghitung antrean harian")
+	add(c.roleGrants, "penugasan peran", "penugasan peran")
+	add(c.auditEvents, "riwayat audit", "riwayat audit")
+	add(c.notifications, "notifikasi", "notifikasi")
+	if len(parts) == 0 {
+		return ""
+	}
+	return "masih memiliki " + strings.Join(parts, ", ")
+}
+
+// DeleteFacility handles DELETE /api/v1/admin/facilities/{id}.
+// Requires facility.manage permission. The delete is guarded, never
+// cascading: a facility with ANY child row is refused with 409 and a
+// message naming what blocks it, directing the operator to deactivate
+// instead. Only a facility with zero history can be deleted — the
+// "created by mistake" case.
+//
+// A raw DELETE would be unsafe here in two opposite ways at once: the
+// ON DELETE RESTRICT keys (queue_tickets, medical_records) would fail
+// the statement, while the ON DELETE CASCADE keys (appointments,
+// practitioner_schedules, service_units, practitioners, daily counters,
+// facility-scoped role grants) would silently destroy patient history.
+// The guard below refuses before either can happen.
+//
+// The count and the delete run in one transaction with the facility row
+// locked FOR UPDATE: without the lock, a booking created between the
+// count and the delete would be silently cascade-deleted by those same
+// foreign keys. The lock waits for any concurrent child insert to settle,
+// and the counts then see its rows.
+func (h *AdminHandler) DeleteFacility(w http.ResponseWriter, r *http.Request) {
+	actor := identity.ActorFromContext(r.Context())
+	id := extractFacilityID(r.URL.Path)
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "ID fasilitas tidak valid.")
+		h.logAccess(r, actor, "facility.deleted", "error", "missing id")
+		return
+	}
+
+	targetFacility, err := uuid.Parse(id)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "ID fasilitas tidak valid.")
+		h.logAccess(r, actor, "facility.deleted", "error", "invalid facility id")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	scope := auth.FacilityScopeForActor(ctx, actor, h.scopeResolver)
+	if scope.Err != nil || (!scope.Unrestricted && len(scope.IDs) == 0) {
+		detail := "no facilities in scope"
+		if scope.Err != nil {
+			detail = "scope resolution failed"
+		}
+		writeError(w, http.StatusNotFound, "Fasilitas tidak ditemukan.")
+		h.logAccess(r, actor, "facility.deleted", "error", detail)
+		return
+	}
+	if decision := auth.AuthorizeFacilityMutation(actor, scope, "facility.manage", targetFacility); !decision.Allowed {
+		writeError(w, http.StatusNotFound, "Fasilitas tidak ditemukan.")
+		h.logAccess(r, actor, "facility.deleted", "not_found", decision.Reason)
+		return
+	}
+
+	tx, err := h.pool.Begin(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Gagal menghapus fasilitas.")
+		h.logAccess(r, actor, "facility.deleted", "error", err.Error())
+		return
+	}
+	defer tx.Rollback(ctx)
+
+	// Lock the facility row first: a concurrent child insert holds a
+	// FOR KEY SHARE lock on it, so this waits for that transaction to
+	// settle and the counts below see its rows.
+	lockQuery := `SELECT id FROM facilities WHERE id = $1 FOR UPDATE`
+	lockArgs := []any{id}
+	if !scope.Unrestricted {
+		lockQuery = `SELECT id FROM facilities WHERE id = $1 AND id = ANY($2) FOR UPDATE`
+		lockArgs = append(lockArgs, scope.IDs)
+	}
+	var lockedID string
+	if err := tx.QueryRow(ctx, lockQuery, lockArgs...).Scan(&lockedID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "Fasilitas tidak ditemukan.")
+			h.logAccess(r, actor, "facility.deleted", "not_found", id)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "Gagal menghapus fasilitas.")
+		h.logAccess(r, actor, "facility.deleted", "error", err.Error())
+		return
+	}
+
+	var counts facilityChildCounts
+	if err := tx.QueryRow(ctx, `
+		SELECT
+		  (SELECT COUNT(*) FROM appointments WHERE facility_id = $1),
+		  (SELECT COUNT(*) FROM queue_tickets WHERE facility_id = $1),
+		  (SELECT COUNT(*) FROM practitioner_schedules WHERE facility_id = $1),
+		  (SELECT COUNT(*) FROM service_units WHERE facility_id = $1),
+		  (SELECT COUNT(*) FROM practitioners WHERE facility_id = $1),
+		  (SELECT COUNT(*) FROM medical_records WHERE facility_id = $1),
+		  (SELECT COUNT(*) FROM daily_queue_counters WHERE facility_id = $1),
+		  (SELECT COUNT(*) FROM user_roles WHERE facility_id = $1),
+		  (SELECT COUNT(*) FROM audit_events WHERE facility_id = $1),
+		  (SELECT COUNT(*) FROM notification_outbox WHERE facility_id = $1)`,
+		id).Scan(
+		&counts.appointments, &counts.queueTickets, &counts.schedules,
+		&counts.serviceUnits, &counts.practitioners, &counts.medicalRecords,
+		&counts.counters, &counts.roleGrants, &counts.auditEvents,
+		&counts.notifications); err != nil {
+		writeError(w, http.StatusInternalServerError, "Gagal menghapus fasilitas.")
+		h.logAccess(r, actor, "facility.deleted", "error", err.Error())
+		return
+	}
+	if blocked := describeBlockingChildren(counts); blocked != "" {
+		writeError(w, http.StatusConflict, "Fasilitas ini tidak dapat dihapus karena "+blocked+". Nonaktifkan saja bila faskes tidak lagi beroperasi.")
+		h.logAccess(r, actor, "facility.deleted", "denied", blocked)
+		return
+	}
+
+	tag, err := tx.Exec(ctx, `DELETE FROM facilities WHERE id = $1`, id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Gagal menghapus fasilitas.")
+		h.logAccess(r, actor, "facility.deleted", "error", err.Error())
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		writeError(w, http.StatusNotFound, "Fasilitas tidak ditemukan.")
+		h.logAccess(r, actor, "facility.deleted", "not_found", id)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		writeError(w, http.StatusInternalServerError, "Gagal menghapus fasilitas.")
+		h.logAccess(r, actor, "facility.deleted", "error", err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"data":    map[string]string{"id": id},
+	})
+	h.logAccess(r, actor, "facility.deleted", "ok", id)
+}
+
 // FacilitiesRouter dispatches facility admin requests by method and path suffix.
 func (h *AdminHandler) FacilitiesRouter(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
@@ -673,7 +919,13 @@ func (h *AdminHandler) FacilitiesRouter(w http.ResponseWriter, r *http.Request) 
 			h.DeactivateFacility(w, r)
 			return
 		}
+		if strings.HasSuffix(r.URL.Path, "/reactivate") {
+			h.ReactivateFacility(w, r)
+			return
+		}
 		h.UpdateFacility(w, r)
+	case http.MethodDelete:
+		h.DeleteFacility(w, r)
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
@@ -837,6 +1089,7 @@ func validateCoordinates(lat, lon *float64) error {
 //
 //	/api/v1/admin/facilities/{id}
 //	/api/v1/admin/facilities/{id}/deactivate
+//	/api/v1/admin/facilities/{id}/reactivate
 func extractFacilityID(path string) string {
 	prefix := "/api/v1/admin/facilities/"
 	if !strings.HasPrefix(path, prefix) {
@@ -844,6 +1097,7 @@ func extractFacilityID(path string) string {
 	}
 	remainder := strings.TrimPrefix(path, prefix)
 	remainder = strings.TrimSuffix(remainder, "/deactivate")
+	remainder = strings.TrimSuffix(remainder, "/reactivate")
 	remainder = strings.TrimSpace(remainder)
 	if _, err := uuid.Parse(remainder); err != nil {
 		return ""
@@ -2870,6 +3124,12 @@ func (h *AdminHandler) UpdateAppointmentStatus(w http.ResponseWriter, r *http.Re
 				FullName: patientName,
 				Phone:    patientPhone,
 			},
+			// Counter check-in of a pre-existing appointment: the guarded
+			// transition above already verified the appointment is
+			// scheduled and in scope, so the engine must still mint a
+			// number even if the facility was deactivated after the
+			// appointment was made (P-15).
+			CheckInExistingAppointment: true,
 		})
 		if genErr != nil {
 			slog.Error("admin check-in queue generation failed",
@@ -2883,6 +3143,19 @@ func (h *AdminHandler) UpdateAppointmentStatus(w http.ResponseWriter, r *http.Re
 					"appointment_id", id)
 				writeError(w, http.StatusConflict, "Janji temu sudah diproses oleh permintaan lain.")
 				h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "rollback guard conflict")
+				return
+			}
+
+			// An inactive-facility rejection is a state the operator can
+			// understand, not a server failure: answer 409 with an honest
+			// message, and never paper it over with the dev fallback
+			// below. (Unreachable for this call today — the flag above
+			// means the engine does not reject check-ins of existing
+			// appointments — but the mapping must exist so a future caller
+			// without the flag is never answered with a generic 500.)
+			if errors.Is(genErr, service.ErrFacilityInactive) {
+				writeError(w, http.StatusConflict, "Fasilitas tidak aktif. Nomor antrean tidak dapat dibuat untuk fasilitas ini.")
+				h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "facility inactive")
 				return
 			}
 
@@ -3123,4 +3396,3 @@ func (h *AdminHandler) logAppointmentAccess(r *http.Request, actor identity.Acto
 		}),
 	})
 }
-

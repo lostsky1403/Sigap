@@ -2,6 +2,8 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -79,6 +81,16 @@ func (h *Handler) Generate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if err == service.ErrValidation {
 			writeError(w, http.StatusBadRequest, "Data pasien tidak lengkap. Nama lengkap, nomor telepon, dan ID fasilitas wajib diisi.")
+			return
+		}
+		// An inactive-facility rejection is a state the walk-in citizen
+		// can understand, not a server failure: answer 409 with an
+		// honest message, like the two check-in handlers do (P-15).
+		// Previously this fell through to the generic 500 below.
+		if errors.Is(err, service.ErrFacilityInactive) {
+			slog.Warn("queue generation refused: facility inactive",
+				"facility_id", req.FacilityID, "err", err.Error())
+			writeError(w, http.StatusConflict, "Fasilitas tidak aktif. Nomor antrean tidak dapat dibuat untuk fasilitas ini.")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "Terjadi kesalahan sistem. Silakan coba lagi atau hubungi petugas.")

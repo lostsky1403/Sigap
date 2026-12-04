@@ -147,6 +147,29 @@ func TestRegistry_P12Policies(t *testing.T) {
 	}
 }
 
+func TestRegistry_P15Policies(t *testing.T) {
+	cases := []struct {
+		method, path, policy string
+	}{
+		// P-15: reactivate rides the PATCH prefix rule, delete has its own
+		// entry. Both demand facility.manage, like every other facility
+		// mutation — a reader must never be able to reopen or delete a
+		// facility, and a delete must never slip past the registry.
+		{http.MethodPatch, "/api/v1/admin/facilities/550e8400-e29b-41d4-a716-446655440000/reactivate", "facility.manage"},
+		{http.MethodDelete, "/api/v1/admin/facilities/550e8400-e29b-41d4-a716-446655440000", "facility.manage"},
+	}
+	for _, c := range cases {
+		rt, ok := Match(c.method, c.path)
+		if !ok {
+			t.Errorf("Match(%s,%s) not found", c.method, c.path)
+			continue
+		}
+		if rt.RequiredPolicy != c.policy {
+			t.Errorf("Match(%s,%s) policy=%q want %q", c.method, c.path, rt.RequiredPolicy, c.policy)
+		}
+	}
+}
+
 func TestDenyByDefault(t *testing.T) {
 	reached := false
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

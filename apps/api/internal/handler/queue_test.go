@@ -1,7 +1,10 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -120,5 +123,68 @@ func TestGenerateQueueHandler_RateLimit_Returns429WithIndonesianMessage(t *testi
 	errMsg, _ := resp["error"].(string)
 	if !strings.Contains(errMsg, "2 antrean per hari") || !strings.Contains(errMsg, "fasilitas tersebut") {
 		t.Errorf("expected Indonesian message mentioning '2 antrean per hari' and 'fasilitas tersebut', got: %s", errMsg)
+	}
+}
+
+// stubQueueService returns a fixed error from Generate, to test handler
+// error mapping without a database or engine.
+type stubQueueService struct {
+	err error
+}
+
+func (s *stubQueueService) Generate(ctx context.Context, input service.GenerateInput) (service.GenerateResult, error) {
+	return service.GenerateResult{}, s.err
+}
+
+func (s *stubQueueService) Probe(ctx context.Context) error { return nil }
+
+// TestGenerateQueueHandler_InactiveFacility_Returns409Not500 (P-15): a
+// walk-in at a deactivated facility must be answered 409 with an honest
+// Indonesian message — never the generic 500 "Terjadi kesalahan sistem".
+// The stub wraps the sentinel the way the real gRPC client does
+// (fmt.Errorf "%w: ..."), so this also proves the handler uses errors.Is.
+func TestGenerateQueueHandler_InactiveFacility_Returns409Not500(t *testing.T) {
+	rl := limiter.NewRateLimiter(100, time.Minute)
+	svc := &stubQueueService{err: fmt.Errorf("%w: Fasilitas tidak aktif", service.ErrFacilityInactive)}
+	h := NewHandler(svc, rl)
+
+	body := `{"facilityId":"f1","patient":{"fullName":"Test Pasien","phone":"081234567890"}}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/queues/generate", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+
+	rr := httptest.NewRecorder()
+	h.Generate(rr, req)
+
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("expected 409, got %d. body: %s", rr.Code, rr.Body.String())
+	}
+
+	var resp map[string]any
+	_ = json.Unmarshal(rr.Body.Bytes(), &resp)
+	errMsg, _ := resp["error"].(string)
+	if !strings.Contains(errMsg, "Fasilitas tidak aktif") {
+		t.Errorf("expected honest 'Fasilitas tidak aktif' message, got: %s", errMsg)
+	}
+	if strings.Contains(errMsg, "kesalahan sistem") {
+		t.Errorf("must not answer with the generic 500 message, got: %s", errMsg)
+	}
+}
+
+// TestGenerateQueueHandler_GenericError_StillReturns500 guards the other
+// branch: a non-inactive engine failure must still be a 500.
+func TestGenerateQueueHandler_GenericError_StillReturns500(t *testing.T) {
+	rl := limiter.NewRateLimiter(100, time.Minute)
+	svc := &stubQueueService{err: errors.New("engine unreachable")}
+	h := NewHandler(svc, rl)
+
+	body := `{"facilityId":"f1","patient":{"fullName":"Test Pasien","phone":"081234567890"}}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/queues/generate", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+
+	rr := httptest.NewRecorder()
+	h.Generate(rr, req)
+
+	if rr.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500, got %d. body: %s", rr.Code, rr.Body.String())
 	}
 }
