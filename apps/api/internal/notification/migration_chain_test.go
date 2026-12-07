@@ -2,7 +2,7 @@ package notification
 
 // Fresh-chain migration tests. The historical 0011 transition tests in
 // migration_transition_test.go deliberately stage only 0001..0011; these tests
-// cover the CURRENT 0001..0019 chain through the real runner, its version-only
+// cover the CURRENT 0001..0020 chain through the real runner, its version-only
 // ledger, checksum recording, ordering and idempotency.
 //
 // Requires DATABASE_URL (a server connection with CREATEDB); skips when unset.
@@ -47,11 +47,11 @@ func sha256File(t *testing.T, path string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// TestFreshMigrationChain_0019 verifies that the real runner applies every
-// migration 0001..0019 exactly once in forward order, records the correct
+// TestFreshMigrationChain_0020 verifies that the real runner applies every
+// migration 0001..0020 exactly once in forward order, records the correct
 // checksum, is idempotent on re-run, and that the previously applied 0001..0011
 // files are byte-for-byte the canonical versions.
-func TestFreshMigrationChain_0019(t *testing.T) {
+func TestFreshMigrationChain_0020(t *testing.T) {
 	pool := migPool(t)
 	ctx := context.Background()
 
@@ -63,8 +63,8 @@ func TestFreshMigrationChain_0019(t *testing.T) {
 	if err != nil {
 		t.Fatalf("discover migrations: %v", err)
 	}
-	if len(migrations) != 19 {
-		t.Fatalf("expected 19 migrations in the chain, got %d", len(migrations))
+	if len(migrations) != 20 {
+		t.Fatalf("expected 20 migrations in the chain, got %d", len(migrations))
 	}
 	for i, m := range migrations {
 		if m.Version != i+1 {
@@ -76,8 +76,8 @@ func TestFreshMigrationChain_0019(t *testing.T) {
 	if err != nil {
 		t.Fatalf("apply full chain: %v", err)
 	}
-	if n != 19 {
-		t.Fatalf("expected 19 newly applied migrations, got %d", n)
+	if n != 20 {
+		t.Fatalf("expected 20 newly applied migrations, got %d", n)
 	}
 
 	var count int
@@ -85,11 +85,11 @@ func TestFreshMigrationChain_0019(t *testing.T) {
 	var outOfOrder int
 	if err := pool.QueryRow(ctx,
 		`SELECT count(*), count(DISTINCT version),
-		        count(*) FILTER (WHERE version < 1 OR version > 19)::int
+		        count(*) FILTER (WHERE version < 1 OR version > 20)::int
 		   FROM schema_migrations`).Scan(&count, &distinct, &outOfOrder); err != nil {
 		t.Fatalf("read ledger: %v", err)
 	}
-	if count != 19 || distinct != 19 || outOfOrder != 0 {
+	if count != 20 || distinct != 20 || outOfOrder != 0 {
 		t.Fatalf("ledger wrong: rows=%d distinct=%d out-of-range=%d", count, distinct, outOfOrder)
 	}
 
@@ -124,8 +124,8 @@ func TestFreshMigrationChain_0019(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&after); err != nil {
 		t.Fatalf("re-read ledger: %v", err)
 	}
-	if after != 19 {
-		t.Fatalf("ledger changed on re-run: %d rows, want 19", after)
+	if after != 20 {
+		t.Fatalf("ledger changed on re-run: %d rows, want 20", after)
 	}
 
 	// Schema compatibility: the objects introduced by 0012..0014 are present,
@@ -178,6 +178,16 @@ func TestFreshMigrationChain_0019(t *testing.T) {
 		`SELECT count(*) FROM information_schema.columns
 		  WHERE table_name='appointments' AND column_name='patient_account_id'`).Scan(&cols); err != nil || cols != 1 {
 		t.Fatalf("patient_account_id column probe failed: columns=%d err=%v", cols, err)
+	}
+	// 0020 adds the booking consent ledger (P-18): the table, its
+	// appointment FK, and the one-active-consent-per-appointment unique
+	// index. It adds no permission keys (permissions stay 18).
+	var consentCols int
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM information_schema.columns
+		  WHERE table_name='patient_consents'
+		    AND column_name IN ('appointment_id','patient_phone','purpose','text_version','granted_at','withdrawn_at')`).Scan(&consentCols); err != nil || consentCols != 6 {
+		t.Fatalf("patient_consents column probe failed: columns=%d err=%v (want 6 after 0020)", consentCols, err)
 	}
 }
 

@@ -362,6 +362,7 @@ func TestBookAppointment_RequiresSchedule(t *testing.T) {
 		"service_unit_id":      unitID,
 		"patient_display_name": "Andi",
 		"patient_phone":        "081234567890",
+		"consent_given":        true,
 		"appointment_time":     aptTime,
 	})
 	if rec.Code != http.StatusBadRequest {
@@ -395,6 +396,7 @@ func TestBookAppointment_WindowValidation(t *testing.T) {
 			"practitioner_schedule_id": schedID,
 			"patient_display_name":     "Andi",
 			"patient_phone":            "081234567890",
+			"consent_given":            true,
 			"appointment_time":         aptTime,
 		}
 	}
@@ -468,6 +470,7 @@ func TestBookAppointment_ScheduleFromAnotherFacilityRejected(t *testing.T) {
 		"practitioner_schedule_id": schedB,
 		"patient_display_name":     "Andi",
 		"patient_phone":            "081234567890",
+		"consent_given":            true,
 		"appointment_time":         aptTime,
 	})
 	if rec.Code != http.StatusBadRequest {
@@ -500,6 +503,7 @@ func TestBookAppointment_FullSlotReturns409(t *testing.T) {
 			"practitioner_schedule_id": schedID,
 			"patient_display_name":     "Andi",
 			"patient_phone":            phone,
+			"consent_given":            true,
 			"appointment_time":         aptTime,
 		})
 		if rec.Code != http.StatusOK {
@@ -513,6 +517,7 @@ func TestBookAppointment_FullSlotReturns409(t *testing.T) {
 		"practitioner_schedule_id": schedID,
 		"patient_display_name":     "Budi",
 		"patient_phone":            "085511120099",
+		"consent_given":            true,
 		"appointment_time":         aptTime,
 	})
 	if rec.Code != http.StatusConflict {

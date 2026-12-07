@@ -68,6 +68,15 @@ const manifest = [
 		}
 	},
 	{
+		// P-18: the audit-log read proxy. GET only — the audit log is
+		// append-only and there is no write surface to forward. The query
+		// string carries every filter (action, actor_type, from, to,
+		// limit, offset), so it must be forwarded or the filters are
+		// silent no-ops.
+		route: 'admin/audit-events/+server.ts',
+		methods: { GET: ['`/api/v1/admin/audit-events${query}`'] }
+	},
+	{
 		route: 'admin/notifications/summary/+server.ts',
 		methods: { GET: ['`/api/v1/admin/notifications/summary${query}`'] }
 	},
@@ -197,6 +206,15 @@ const manifest = [
 		// claim upstream must live under appointments/claim/.
 		route: 'patient/appointments/claim/+server.ts',
 		methods: { POST: ["'/api/v1/patient/appointments/claim'"] }
+	},
+	{
+		// P-18: consent withdrawal. Same two-fact proof as the claim
+		// (check-in code + booking phone), same own-route-file rule: the
+		// client POSTs /api/v1/patient/appointments/consent/withdraw, so
+		// only a +server.ts under appointments/consent/withdraw/ serves
+		// that path.
+		route: 'patient/appointments/consent/withdraw/+server.ts',
+		methods: { POST: ["'/api/v1/patient/appointments/consent/withdraw'"] }
 	},
 	{ route: 'public/facilities/+server.ts', methods: { GET: ['`${resolved.base}/api/v1/public/facilities${query}`'] } },
 	{

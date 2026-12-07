@@ -171,6 +171,11 @@ func registerPatientPortalRoutes(mux *http.ServeMux, patientH *handler.PatientHa
 	// account (check-in code + booking phone). Same account-scoped trust
 	// model as the list above.
 	mux.HandleFunc("/api/v1/patient/appointments/claim", enableCORS(patientH.ClaimAppointment))
+	// P-18: withdraw the booking consent for an appointment, proved by
+	// the same two facts as the claim (check-in code + booking phone).
+	// No account needed — the appointment is anonymous by design, and
+	// code + phone is exactly the proof that identifies its booker.
+	mux.HandleFunc("/api/v1/patient/appointments/consent/withdraw", enableCORS(patientH.WithdrawConsent))
 	slog.Info("patient portal routes registered", "paths", []string{
 		"/api/v1/patient/status",
 		"/api/v1/patient/appointments",
@@ -186,6 +191,23 @@ func registerPublicCatalogRoutes(mux *http.ServeMux, catalogH *handler.CatalogHa
 	// P-03: public slot availability for the booking flow — same
 	// no-auth, minimal-fields contract as the rest of the catalog.
 	mux.HandleFunc("/api/v1/public/schedules", enableCORS(catalogH.ListPublicSchedules))
+}
+
+// registerAuditRoutes registers the audit read surface on the mux.
+//
+// It is a named function rather than inline registration in main() for
+// the same reason registerAdminRoutes is: a test cannot reach a statement
+// buried inside main(). P-03 proved the cost of that: a route on the mux
+// but missing from the router Registry is answered 401 by DenyByDefault,
+// and no test caught it. The routing test in audit_routing_test.go
+// asserts against this real registration.
+func registerAuditRoutes(mux *http.ServeMux, auditH *handler.AuditHandler) {
+	mux.HandleFunc("/api/v1/admin/audit-events", enableCORS(auditH.AuditRouter))
+	mux.HandleFunc("/api/v1/admin/audit-events/", enableCORS(auditH.AuditRouter))
+	slog.Info("audit routes registered", "paths", []string{
+		"/api/v1/admin/audit-events",
+		"/api/v1/admin/audit-events/",
+	})
 }
 
 // resolveListenAddr returns the address the API listens on, from
@@ -509,6 +531,12 @@ func main() {
 			"/api/v1/admin/notifications",
 			"/api/v1/admin/notifications/",
 		})
+
+		// P-18: the read side of the append-only audit log. Gated on
+		// audit.read by the router Registry (super_admin only); the
+		// handler does no second authz check.
+		auditH := handler.NewAuditHandler(dbPool).WithAudit(auditSvc)
+		registerAuditRoutes(mux, auditH)
 	} else {
 		slog.Warn("admin handler skipped: no database connection")
 	}

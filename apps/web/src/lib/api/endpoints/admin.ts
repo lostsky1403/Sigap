@@ -7,6 +7,7 @@ import type {
 	AdminSchedule,
 	AdminServiceUnit,
 	AppointmentStatus,
+	AuditListResponse,
 	FacilityDeactivateResult,
 	NotificationOutboxRow,
 	NotificationSummary,
@@ -698,6 +699,44 @@ export function listNotifications(
 	signal?: AbortSignal
 ): Promise<ApiResult<NotificationOutboxRow[]>> {
 	return apiFetchList<NotificationOutboxRow>('/api/v1/admin/notifications', {
+		signal,
+		query
+	});
+}
+
+/* ------------------------------ audit log (P-18) ------------------------------ */
+
+/**
+ * Query for GET /api/v1/admin/audit-events. Every key maps to a server
+ * filter; unset keys are dropped when the URL is built, so no `?action=`
+ * is ever sent for an unset filter.
+ */
+export interface AuditQuery {
+	limit?: number;
+	offset?: number;
+	action?: string;
+	actor_type?: string;
+	actor_user_id?: string;
+	facility_id?: string;
+	resource_type?: string;
+	request_id?: string;
+	from?: string;
+	to?: string;
+	[key: string]: string | number | boolean | undefined | null;
+}
+
+/**
+ * Reads the append-only audit log (P-18). Uses apiFetch, not apiFetchList:
+ * the envelope carries `total` alongside `data`, and the page needs the
+ * total for its "Menampilkan X dari Y" line and its load-more control.
+ * The Go handler answers the bare envelope (no `success` key), so apiFetch
+ * hands the whole body back as the typed response.
+ */
+export function listAuditEvents(
+	query: AuditQuery = {},
+	signal?: AbortSignal
+): Promise<ApiResult<AuditListResponse>> {
+	return apiFetch<AuditListResponse>('/api/v1/admin/audit-events', {
 		signal,
 		query
 	});

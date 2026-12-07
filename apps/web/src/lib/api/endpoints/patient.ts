@@ -54,3 +54,32 @@ export function claimAppointment(
 		signal
 	});
 }
+
+/**
+ * Withdraws the booking consent for one appointment (P-18).
+ *
+ * The proof is the same two facts as the claim — check-in code AND the
+ * phone used at booking — so a stranger who shoulder-surfed the code
+ * alone cannot withdraw someone else's consent. The backend answers 200
+ * (idempotent: withdrawing twice is still 200), 403 on a phone mismatch,
+ * 404 on an unknown code or on an appointment that has no consent row
+ * (booked before P-18), 401 when not signed in.
+ *
+ * Withdrawal stops FUTURE notification sends only. It does not delete
+ * the appointment and does not undo processing that already happened —
+ * that is a data-subject-rights flow (finding #4 L6), not this button.
+ */
+export function withdrawConsent(
+	checkinCode: string,
+	patientPhone: string,
+	signal?: AbortSignal
+): Promise<ApiResult<{ withdrawn: boolean; withdrawn_at?: string }>> {
+	return apiFetch<{ withdrawn: boolean; withdrawn_at?: string }>(
+		'/api/v1/patient/appointments/consent/withdraw',
+		{
+			method: 'POST',
+			body: { checkin_code: checkinCode, patient_phone: patientPhone },
+			signal
+		}
+	);
+}

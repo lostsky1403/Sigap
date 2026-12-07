@@ -269,7 +269,7 @@ func (h *PatientHandler) ClaimAppointment(w http.ResponseWriter, r *http.Request
 	// not a server error.
 	storedPhone, err := normalizePhone(claimed.StoredPhone)
 	if err != nil || storedPhone != phone {
-		h.logPatientEvent(r, "appointment.claim.denied", "denied", "claim-phone-mismatch", claimed.ID)
+		h.logPatientEvent(r, "appointment.claim.denied", "denied", "claim-phone-mismatch", "appointment", claimed.ID)
 		writeError(w, http.StatusForbidden, "Nomor HP tidak cocok dengan data janji temu ini. Gunakan nomor HP yang dipakai saat membuat janji temu.")
 		return
 	}
@@ -282,7 +282,7 @@ func (h *PatientHandler) ClaimAppointment(w http.ResponseWriter, r *http.Request
 			writeJSON(w, http.StatusOK, claimed.response())
 			return
 		}
-		h.logPatientEvent(r, "appointment.claim.denied", "denied", "claim-already-owned", claimed.ID)
+		h.logPatientEvent(r, "appointment.claim.denied", "denied", "claim-already-owned", "appointment", claimed.ID)
 		writeError(w, http.StatusConflict, "Janji temu ini sudah terdaftar pada akun lain.")
 		return
 	}
@@ -304,13 +304,186 @@ func (h *PatientHandler) ClaimAppointment(w http.ResponseWriter, r *http.Request
 		// Lost the race: another claim landed between the resolve and
 		// the update. The only way the guarded UPDATE matches zero rows
 		// is that the row is now owned.
-		h.logPatientEvent(r, "appointment.claim.denied", "denied", "claim-race-lost", claimed.ID)
+		h.logPatientEvent(r, "appointment.claim.denied", "denied", "claim-race-lost", "appointment", claimed.ID)
 		writeError(w, http.StatusConflict, "Janji temu ini sudah terdaftar pada akun lain.")
 		return
 	}
 
-	h.logPatientEvent(r, "appointment.claimed", "ok", "claim-linked", claimed.ID)
+	h.logPatientEvent(r, "appointment.claimed", "ok", "claim-linked", "appointment", claimed.ID)
 	writeJSON(w, http.StatusOK, claimed.response())
+}
+
+// WithdrawConsent handles POST /api/v1/patient/appointments/consent/withdraw.
+//
+// P-18: the citizen who booked an appointment can withdraw the consent
+// recorded at booking, which stops FUTURE notification sends about that
+// appointment (the Enqueue gate refuses a send for a withdrawn consent).
+// Withdrawal does not delete the appointment or undo processing that
+// already happened — that is a data-subject-rights flow (finding #4 L6),
+// not a withdrawal, and the endpoint says so honestly in its response.
+//
+// The proof is the SAME two facts as the claim (P-14): the 6-character
+// check-in code AND the phone used at booking, compared in canonical +62
+// form (P-17). No account is needed — the appointment is anonymous by
+// design, and code + phone is exactly the proof that identifies its
+// booker. A code alone is not enough, for the same shoulder-surfing
+// reason the claim documents.
+//
+// Outcomes, all fail-closed:
+//   - malformed code or phone → 400;
+//   - shared 30/min/IP budget with the status lookup → 429;
+//   - code resolves to nothing, or to more than one row → 404
+//     ("Kode tidak ditemukan."), indistinguishable from each other;
+//   - phone does not match the stored phone → 403, honest message, audit
+//     consent.withdraw.denied;
+//   - no consent row for the appointment (booked before P-18) → 404 with
+//     an honest message: there is no record to withdraw, and the Enqueue
+//     gate already treats such rows as grandfathered;
+//   - already withdrawn → 200, idempotent, returning the original
+//     withdrawn_at (a double-tap or a retry after a dropped response
+//     must not be reported as a loss);
+//   - otherwise one atomic UPDATE ... WHERE withdrawn_at IS NULL, so two
+//     concurrent withdrawals cannot both win; the loser re-reads and gets
+//     the idempotent 200. Audit consent.withdrawn.
+func (h *PatientHandler) WithdrawConsent(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		CheckinCode  string `json:"checkin_code"`
+		PatientPhone string `json:"patient_phone"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "Format permintaan tidak valid.")
+		return
+	}
+
+	code := strings.Join(strings.Fields(req.CheckinCode), "")
+	if code == "" {
+		writeError(w, http.StatusBadRequest, "Kode check-in wajib diisi.")
+		return
+	}
+	if len(code) > maxPatientCodeLen || !safeCodeRe.MatchString(code) {
+		writeError(w, http.StatusBadRequest, "Kode tidak valid.")
+		return
+	}
+	phone, err := normalizePhone(req.PatientPhone)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	// Same shared limiter as the status lookup and the claim: a code
+	// must not be probeable at a multiplied rate by spreading attempts
+	// across the code-bearing surfaces.
+	if h.rl != nil && !h.rl.Allow(extractIP(r)) {
+		writeError(w, http.StatusTooManyRequests, "Terlalu banyak permintaan. Coba lagi nanti.")
+		return
+	}
+
+	if h.pool == nil {
+		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	// Exact match first, folded as a fallback — the same two-query
+	// strategy as the status lookup, the cancel endpoint, and the claim.
+	target, err := h.resolveClaimTarget(ctx, fmt.Sprintf(claimResolveSQL, `upper(a.checkin_code) = upper($1)`), code)
+	if err == errAmbiguousCode {
+		writeError(w, http.StatusNotFound, "Kode tidak ditemukan.")
+		return
+	}
+	if err == pgx.ErrNoRows {
+		target, err = h.resolveClaimTarget(ctx,
+			fmt.Sprintf(claimResolveSQL, `translate(upper(a.checkin_code), '01', 'OI') = translate(upper($1), '01', 'OI') LIMIT 2`), code)
+		if err == errAmbiguousCode {
+			writeError(w, http.StatusNotFound, "Kode tidak ditemukan.")
+			return
+		}
+	}
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			writeError(w, http.StatusNotFound, "Kode tidak ditemukan.")
+			return
+		}
+		slog.Error("consent withdraw resolve failed", "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "Gagal menarik persetujuan.")
+		return
+	}
+
+	// The phone is the second proof, exactly as in the claim: both sides
+	// canonicalised the same way (P-17), so formatting differences cannot
+	// fail a legitimate withdrawal.
+	storedPhone, err := normalizePhone(target.StoredPhone)
+	if err != nil || storedPhone != phone {
+		h.logPatientEvent(r, "consent.withdraw.denied", "denied", "withdraw-phone-mismatch", "consent", target.ID)
+		writeError(w, http.StatusForbidden, "Nomor HP tidak cocok dengan data janji temu ini. Gunakan nomor HP yang dipakai saat membuat janji temu.")
+		return
+	}
+
+	// Atomic withdrawal: the withdrawn_at IS NULL guard serializes two
+	// concurrent withdrawals — the second UPDATE matches zero rows.
+	var consentID string
+	var grantedAt, withdrawnAt time.Time
+	var textVersion string
+	err = h.pool.QueryRow(ctx,
+		`UPDATE patient_consents
+		    SET withdrawn_at = NOW(), withdrawn_via = 'citizen', updated_at = NOW()
+		  WHERE appointment_id = $1 AND purpose = 'appointment' AND withdrawn_at IS NULL
+		  RETURNING id, granted_at, withdrawn_at, text_version`,
+		target.ID).Scan(&consentID, &grantedAt, &withdrawnAt, &textVersion)
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			// Either already withdrawn (idempotent 200) or no consent
+			// row at all (pre-P-18 appointment — 404, honest).
+			var existingID string
+			var existingWithdrawn *time.Time
+			var existingVersion string
+			qerr := h.pool.QueryRow(ctx,
+				`SELECT id, withdrawn_at, text_version FROM patient_consents
+				  WHERE appointment_id = $1 AND purpose = 'appointment'`,
+				target.ID).Scan(&existingID, &existingWithdrawn, &existingVersion)
+			if qerr != nil {
+				if qerr == pgx.ErrNoRows {
+					writeError(w, http.StatusNotFound, "Tidak ada catatan persetujuan untuk janji temu ini. Janji temu yang dibuat sebelum pencatatan persetujuan tidak memiliki catatan untuk ditarik.")
+					return
+				}
+				slog.Error("consent withdraw lookup failed", "err", qerr.Error())
+				writeError(w, http.StatusInternalServerError, "Gagal menarik persetujuan.")
+				return
+			}
+			if existingWithdrawn != nil {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"success": true,
+					"data": map[string]any{
+						"appointment_id": target.ID,
+						"withdrawn_at":   existingWithdrawn.Format(time.RFC3339),
+						"text_version":   existingVersion,
+					},
+				})
+				return
+			}
+			// A row exists but is neither withdrawn nor matched by the
+			// guarded UPDATE — unreachable in practice; fail closed
+			// rather than inventing an outcome.
+			slog.Error("consent withdraw inconsistent state", "appointment_id", target.ID)
+			writeError(w, http.StatusInternalServerError, "Gagal menarik persetujuan.")
+			return
+		}
+		slog.Error("consent withdraw update failed", "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "Gagal menarik persetujuan.")
+		return
+	}
+
+	h.logPatientEvent(r, "consent.withdrawn", "ok", "withdraw-citizen", "consent", consentID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"data": map[string]any{
+			"appointment_id": target.ID,
+			"withdrawn_at":   withdrawnAt.Format(time.RFC3339),
+			"text_version":   textVersion,
+		},
+	})
 }
 
 // claimTarget is one resolved appointment row plus the proof fields the
@@ -372,8 +545,10 @@ func (h *PatientHandler) resolveClaimTarget(ctx context.Context, query, code str
 // logPatientEvent writes one hash-chained audit event for a patient-portal
 // action, mirroring BookingHandler.logBookingEvent: the actor is derived
 // from context (never hard-coded), no PHI is written — the detail is a
-// fixed string — and a nil audit service is a silent no-op.
-func (h *PatientHandler) logPatientEvent(r *http.Request, action, status, detail, resourceID string) {
+// fixed string — and a nil audit service is a silent no-op. The resource
+// type is a parameter because the portal now writes two kinds of events:
+// appointment events (claim) and consent events (withdrawal).
+func (h *PatientHandler) logPatientEvent(r *http.Request, action, status, detail, resourceType, resourceID string) {
 	if h.audit == nil {
 		return
 	}
@@ -398,7 +573,7 @@ func (h *PatientHandler) logPatientEvent(r *http.Request, action, status, detail
 
 	h.audit.LogEvent(ctx, audit.Event{
 		Action:       action,
-		ResourceType: "appointment",
+		ResourceType: resourceType,
 		ResourceID:   resourceID,
 		ActorType:    actorType,
 		ActorUserID:  actorUserID,

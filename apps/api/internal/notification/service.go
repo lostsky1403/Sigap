@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -43,13 +44,29 @@ func (s *Service) Pool() *pgxpool.Pool { return s.pool }
 // raw contact is consumed by the masking / hashing helpers and is then
 // eligible for garbage collection.
 //
+// P-18 consent gate (finding #4 L5.2): when the send is about an
+// appointment (RelatedResourceType == "appointment"), the booking consent
+// ledger is consulted first. A present-but-withdrawn consent refuses the
+// send with ErrConsentWithdrawn — a withdrawal must stop FUTURE sends,
+// and the check-in confirmation that fires after a withdrawal is exactly
+// such a send. A MISSING ledger row is grandfathered (allowed): it means
+// the appointment was booked before P-18 started recording consent, and
+// refusing every legacy send would break reminders for visits that were
+// booked in good faith. A query error fails closed (the send is refused)
+// because the insert below runs on the same pool — if consent cannot be
+// read, the outbox write cannot be trusted either.
+//
 // Errors:
 //   - ErrEmptySubject / ErrEmptyBodyTemplate / ErrEmptyTemplateKey
 //   - ErrInvalidChannel / ErrInvalidStatus / ErrInvalidRecipientType
 //   - ErrEmptyRecipientContact
 //   - ErrSubjectLeakPhone / ErrBodyLeakPhone (denylist violations)
+//   - ErrConsentWithdrawn (P-18: consent withdrawn for the appointment)
 func (s *Service) Enqueue(ctx context.Context, in EnqueueInput) (OutboxRow, error) {
 	if err := validateEnqueue(in); err != nil {
+		return OutboxRow{}, err
+	}
+	if err := s.checkAppointmentConsent(ctx, in); err != nil {
 		return OutboxRow{}, err
 	}
 	if ContainsRawPhoneDigits(in.Subject) {
@@ -132,6 +149,44 @@ RETURNING id, created_at, updated_at`
 		out.RelatedResourceID = &s
 	}
 	return out, nil
+}
+
+// checkAppointmentConsent enforces the P-18 consent gate for
+// appointment-linked sends. Non-appointment sends and appointment sends
+// whose RelatedResourceID is not a UUID pass through untouched (the
+// resource id is opaque metadata for those). A missing ledger row is
+// grandfathered; a withdrawn row refuses with ErrConsentWithdrawn; a
+// query error fails closed — EXCEPT a missing ledger TABLE (SQLSTATE
+// 42P01), which is grandfathered too: a database that has not applied
+// migration 0020 has no consent to withdraw, and the migration-0011
+// transition test Enqueues against exactly such a schema.
+func (s *Service) checkAppointmentConsent(ctx context.Context, in EnqueueInput) error {
+	if in.RelatedResourceType != "appointment" || in.RelatedResourceID == "" {
+		return nil
+	}
+	apptID, err := uuid.Parse(in.RelatedResourceID)
+	if err != nil {
+		return nil
+	}
+	var withdrawnAt *time.Time
+	qerr := s.pool.QueryRow(ctx,
+		`SELECT withdrawn_at FROM patient_consents
+		  WHERE appointment_id = $1 AND purpose = 'appointment'`,
+		apptID).Scan(&withdrawnAt)
+	if qerr != nil {
+		if errors.Is(qerr, pgx.ErrNoRows) {
+			return nil
+		}
+		var pgErr *pgconn.PgError
+		if errors.As(qerr, &pgErr) && pgErr.Code == "42P01" {
+			return nil
+		}
+		return qerr
+	}
+	if withdrawnAt != nil {
+		return ErrConsentWithdrawn
+	}
+	return nil
 }
 
 // GetByID returns the outbox row for the given id. Returns

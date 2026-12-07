@@ -1,0 +1,442 @@
+<script lang="ts">
+	import { onDestroy, onMount } from 'svelte';
+	import { page } from '$app/stores';
+	import AdminPageHeader from '$lib/admin/AdminPageHeader.svelte';
+	import AdminFreshness from '$lib/admin/AdminFreshness.svelte';
+	import AdminReadState from '$lib/admin/AdminReadState.svelte';
+	import DataTable from '$lib/ui/DataTable.svelte';
+	import { RADIUS } from '$lib/design/tokens';
+	import { listAuditEvents, type AuditQuery } from '$lib/api/endpoints/admin';
+	import { formatDateTime, formatNumber } from '$lib/domain/format';
+	import { getSession, subscribeToSession } from '$lib/stores/session';
+	import type { ApiError } from '$lib/api/errors';
+	import type { AuditEventRow } from '$lib/api/types/api';
+
+	/**
+	 * P-18: the read side of the append-only audit log.
+	 *
+	 * Before this page the audit log was write-only: `audit.read` existed
+	 * in the seed and in migration 0017 (granted to super_admin only) but
+	 * no endpoint and no page ever read `audit_events`. This page is the
+	 * first reader, and it is deliberately a READER, not an editor: the
+	 * log is append-only and hash-chained, there is no delete or edit
+	 * surface anywhere, and the page says so.
+	 *
+	 * The server sends `action_label` (Indonesian) alongside the raw
+	 * `action`, so an unknown action still shows something instead of a
+	 * blank cell. IP and user-agent hashes are never serialised, and the
+	 * write path sanitises metadata, so the Detail column renders
+	 * metadata as-is: there is nothing raw left to mask.
+	 *
+	 * Pagination is server-side ("Muat lebih banyak"), not client-side:
+	 * the log is unbounded, so loading everything and paging in the
+	 * browser would grow without limit.
+	 */
+	let rows: AuditEventRow[] = [];
+	let total = 0;
+	let listError: ApiError | null = null;
+	let listLoading = true;
+	let loadingMore = false;
+	let hasSession = getSession().hasSession;
+	let unsubscribeSession: (() => void) | undefined;
+	let loadedAt: Date | null = null;
+	let refreshing = false;
+
+	onDestroy(() => unsubscribeSession?.());
+
+	/** The actions the codebase actually emits, with the server's labels. */
+	const ACTION_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+		{ value: 'appointment.created', label: 'Janji dibuat' },
+		{ value: 'appointment.cancelled', label: 'Janji dibatalkan' },
+		{ value: 'appointment.claimed', label: 'Janji diklaim' },
+		{ value: 'consent.granted', label: 'Persetujuan diberikan' },
+		{ value: 'consent.withdrawn', label: 'Persetujuan ditarik' },
+		{ value: 'facility.created', label: 'Faskes dibuat' },
+		{ value: 'facility.updated', label: 'Faskes diubah' },
+		{ value: 'facility.deactivated', label: 'Faskes dinonaktifkan' },
+		{ value: 'facility.reactivated', label: 'Faskes diaktifkan' },
+		{ value: 'facility.deleted', label: 'Faskes dihapus' },
+		{ value: 'user.created', label: 'Pengguna dibuat' },
+		{ value: 'user.updated', label: 'Pengguna diubah' },
+		{ value: 'user.role_granted', label: 'Peran diberikan' },
+		{ value: 'user.role_revoked', label: 'Peran dicabut' },
+		{ value: 'organization.created', label: 'Organisasi dibuat' },
+		{ value: 'organization.updated', label: 'Organisasi diubah' },
+		{ value: 'practitioner.created', label: 'Praktisi dibuat' },
+		{ value: 'practitioner.updated', label: 'Praktisi diubah' },
+		{ value: 'practitioner.deactivated', label: 'Praktisi dinonaktifkan' },
+		{ value: 'queue.ticket_created', label: 'Tiket antrean dibuat' },
+		{ value: 'queue.ticket_called', label: 'Tiket antrean dipanggil' },
+		{ value: 'queue.ticket_completed', label: 'Tiket antrean selesai' },
+		{ value: 'audit.list', label: 'Log audit dibaca' }
+	];
+
+	const ACTOR_TYPE_LABEL: Record<string, string> = {
+		user: 'Pengguna',
+		system: 'Sistem',
+		dev: 'Pengembang',
+		anonymous: 'Anonim',
+		service: 'Layanan',
+		bot: 'Bot'
+	};
+
+	const PAGE_SIZE = 100;
+
+	interface AuditFilters {
+		action: string;
+		actor_type: string;
+		from: string;
+		to: string;
+		request_id: string;
+	}
+
+	function emptyFilters(): AuditFilters {
+		return { action: '', actor_type: '', from: '', to: '', request_id: '' };
+	}
+
+	function filtersFromParams(params: URLSearchParams): AuditFilters {
+		return {
+			action: params.get('action') ?? '',
+			actor_type: params.get('actor_type') ?? '',
+			from: params.get('from') ?? '',
+			to: params.get('to') ?? '',
+			request_id: params.get('request_id') ?? ''
+		};
+	}
+
+	function hasActiveFilters(filters: AuditFilters): boolean {
+		return Object.values(filters).some((value) => value !== '');
+	}
+
+	/**
+	 * The datetime-local inputs carry no timezone, so they are converted
+	 * to UTC ISO (RFC3339) before being sent — the Go handler parses
+	 * RFC3339 only, and a bare "2026-12-07T10:00" would be a 400.
+	 */
+	function buildQuery(filters: AuditFilters, offset: number): AuditQuery {
+		const query: AuditQuery = { limit: PAGE_SIZE, offset };
+		if (filters.action !== '') query.action = filters.action;
+		if (filters.actor_type !== '') query.actor_type = filters.actor_type;
+		if (filters.request_id !== '') query.request_id = filters.request_id;
+		if (filters.from !== '') {
+			const parsed = new Date(filters.from);
+			if (!Number.isNaN(parsed.getTime())) query.from = parsed.toISOString();
+		}
+		if (filters.to !== '') {
+			const parsed = new Date(filters.to);
+			if (!Number.isNaN(parsed.getTime())) query.to = parsed.toISOString();
+		}
+		return query;
+	}
+
+	function applyFiltersToUrl(url: URL, filters: AuditFilters): URL {
+		const next = new URL(url);
+		for (const key of Object.keys(filters) as Array<keyof AuditFilters>) {
+			if (filters[key] === '') next.searchParams.delete(key);
+			else next.searchParams.set(key, filters[key]);
+		}
+		return next;
+	}
+
+	/**
+	 * Filters are DERIVED from the URL rather than held in local state and
+	 * mirrored into it. The URL is the single source of truth, which is
+	 * what makes a pasted link reproduce the operator's view exactly.
+	 */
+	$: filters = filtersFromParams($page.url.searchParams);
+	$: hasMore = rows.length < total;
+
+	async function loadFirstPage() {
+		listLoading = true;
+		listError = null;
+		const result = await listAuditEvents(buildQuery(filters, 0));
+		if (result.ok) {
+			rows = result.data.data;
+			total = result.data.total;
+			loadedAt = new Date();
+		} else {
+			listError = result.error;
+		}
+		listLoading = false;
+	}
+
+	async function loadMore() {
+		if (loadingMore || !hasMore) return;
+		loadingMore = true;
+		const result = await listAuditEvents(buildQuery(filters, rows.length));
+		if (result.ok) {
+			rows = [...rows, ...result.data.data];
+			total = result.data.total;
+			loadedAt = new Date();
+		} else {
+			listError = result.error;
+		}
+		loadingMore = false;
+	}
+
+	async function refreshAudit() {
+		refreshing = true;
+		await loadFirstPage();
+		refreshing = false;
+	}
+
+	function onFilterChange<K extends keyof AuditFilters>(key: K, value: AuditFilters[K]) {
+		const next = { ...filters, [key]: value };
+		const url = applyFiltersToUrl(new URL($page.url), next);
+		// replaceState rather than pushState: typing in a filter should not
+		// fill the browser history with one entry per keystroke.
+		history.replaceState(history.state, '', url.toString());
+		// A filter change is a new query, not a continuation of the old
+		// list: reload from offset 0 rather than appending to stale rows.
+		void loadFirstPage();
+	}
+
+	function clearFilters() {
+		const url = applyFiltersToUrl(new URL($page.url), emptyFilters());
+		history.replaceState(history.state, '', url.toString());
+		void loadFirstPage();
+	}
+
+	onMount(() => {
+		unsubscribeSession = subscribeToSession((session) => {
+			hasSession = session.hasSession;
+		});
+		void loadFirstPage();
+	});
+
+	function actorOf(row: AuditEventRow): string {
+		if (row.actor_email) return row.actor_email;
+		return ACTOR_TYPE_LABEL[row.actor_type] ?? row.actor_type;
+	}
+
+	function resourceOf(row: AuditEventRow): string {
+		if (row.resource_type && row.resource_id) return `${row.resource_type}: ${row.resource_id}`;
+		return row.resource_type ?? '-';
+	}
+
+	/** Metadata rendered as readable "kunci: nilai" lines, not raw JSON. */
+	function detailLines(row: AuditEventRow): string[] {
+		if (!row.metadata) return [];
+		return Object.entries(row.metadata).map(([key, value]) => {
+			if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+				return `${key}: ${value}`;
+			}
+			return `${key}: ${JSON.stringify(value)}`;
+		});
+	}
+</script>
+
+<div class="sigap-admin-page">
+	<AdminPageHeader title="Log audit" subtitle="Catatan kejadian sistem, terbaru dulu.">
+		<svelte:fragment slot="aside">
+			<AdminFreshness {loadedAt} {refreshing} onRefresh={() => void refreshAudit()} />
+		</svelte:fragment>
+	</AdminPageHeader>
+
+	<!--
+		The provenance of this page, stated before any row. The log is
+		append-only and hash-chained: nothing here can be edited or
+		deleted, and the page has no such control. Access is gated on
+		`audit.read`, granted to super_admin only — anyone else sees the
+		server's 403 as this page's error state, not an empty table.
+	-->
+	<p class="sigap-audit-note">
+		Log ini hanya-baca dan tidak bisa diubah atau dihapus. Setiap baris dibaca dari
+		<code>audit_events</code>; membaca log ini sendiri tercatat sebagai kejadian
+		<code>audit.list</code>.
+	</p>
+
+	<AdminReadState
+		loading={listLoading}
+		error={listError}
+		{hasSession}
+		rowCount={rows.length}
+		emptyTitle="Belum ada kejadian audit"
+		emptyDescription="Tidak ada kejadian yang tercatat untuk filter saat ini."
+		onRetry={() => void loadFirstPage()}
+	>
+		<form class="sigap-audit-filters" on:submit|preventDefault>
+			<label class="sigap-audit-filter">
+				<span>Aksi</span>
+				<select
+					value={filters.action}
+					on:change={(event) =>
+						onFilterChange('action', (event.currentTarget as HTMLSelectElement).value)}
+				>
+					<option value="">Semua aksi</option>
+					{#each ACTION_OPTIONS as option (option.value)}
+						<option value={option.value}>{option.label}</option>
+					{/each}
+				</select>
+			</label>
+			<label class="sigap-audit-filter">
+				<span>Aktor</span>
+				<select
+					value={filters.actor_type}
+					on:change={(event) =>
+						onFilterChange('actor_type', (event.currentTarget as HTMLSelectElement).value)}
+				>
+					<option value="">Semua aktor</option>
+					{#each Object.entries(ACTOR_TYPE_LABEL) as [value, label] (value)}
+						<option {value}>{label}</option>
+					{/each}
+				</select>
+			</label>
+			<label class="sigap-audit-filter">
+				<span>Dari</span>
+				<input
+					type="datetime-local"
+					value={filters.from}
+					on:change={(event) =>
+						onFilterChange('from', (event.currentTarget as HTMLInputElement).value)}
+				/>
+			</label>
+			<label class="sigap-audit-filter">
+				<span>Sampai</span>
+				<input
+					type="datetime-local"
+					value={filters.to}
+					on:change={(event) =>
+						onFilterChange('to', (event.currentTarget as HTMLInputElement).value)}
+				/>
+			</label>
+			<label class="sigap-audit-filter">
+				<span>ID permintaan</span>
+				<input
+					type="search"
+					placeholder="req_…"
+					value={filters.request_id}
+					on:input={(event) =>
+						onFilterChange('request_id', (event.currentTarget as HTMLInputElement).value)}
+				/>
+			</label>
+			{#if hasActiveFilters(filters)}
+				<button
+					type="button"
+					class="sigap-audit-filters__reset"
+					style:border-radius={RADIUS.control}
+					on:click={clearFilters}
+				>
+					Hapus filter
+				</button>
+			{/if}
+		</form>
+
+		{#if rows.length === 0}
+			<div class="sigap-admin-nomatch" style:border-radius={RADIUS.panel} role="status">
+				<p class="sigap-admin-nomatch__title">Tidak ada kejadian yang cocok</p>
+				<p class="sigap-admin-nomatch__body">Ubah atau hapus filter Anda.</p>
+			</div>
+		{:else}
+			<p class="sigap-audit-count" role="status">
+				Menampilkan {formatNumber(rows.length)} dari {formatNumber(total)} kejadian.
+			</p>
+			<DataTable
+				caption="Kejadian audit, terbaru dulu"
+				columns={[
+					{ label: 'Waktu' },
+					{ label: 'Aktor' },
+					{ label: 'Aksi' },
+					{ label: 'Sumber daya', secondary: true },
+					{ label: 'Faskes', secondary: true },
+					{ label: 'Detail' }
+				]}
+			>
+				{#each rows as row (row.id)}
+					<tr>
+						<td class="sigap-audit-row__time">{formatDateTime(row.occurred_at)}</td>
+						<td>{actorOf(row)}</td>
+						<td>{row.action_label}</td>
+						<td class="sigap-table-col-secondary">{resourceOf(row)}</td>
+						<td class="sigap-table-col-secondary">{row.facility_name ?? '-'}</td>
+						<td class="sigap-audit-row__detail">
+							{#each detailLines(row) as line (line)}
+								<span class="sigap-audit-row__detail-line">{line}</span>
+							{/each}
+							{#if detailLines(row).length === 0}
+								<span class="sigap-table-col-secondary">—</span>
+							{/if}
+						</td>
+					</tr>
+				{/each}
+			</DataTable>
+
+			{#if hasMore}
+				<button
+					type="button"
+					class="sigap-audit-load-more"
+					style:border-radius={RADIUS.control}
+					disabled={loadingMore}
+					on:click={() => void loadMore()}
+				>
+					{loadingMore ? 'Memuat...' : 'Muat lebih banyak'}
+				</button>
+			{/if}
+		{/if}
+	</AdminReadState>
+</div>
+
+<style>
+	.sigap-audit-note {
+		margin: 0 0 var(--space-4, 1rem);
+		color: var(--color-text-secondary, inherit);
+		font-size: var(--font-size-sm, 0.875rem);
+	}
+
+	.sigap-audit-filters {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-3, 0.75rem);
+		align-items: end;
+		margin-bottom: var(--space-4, 1rem);
+	}
+
+	.sigap-audit-filter {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-1, 0.25rem);
+		font-size: var(--font-size-sm, 0.875rem);
+	}
+
+	.sigap-audit-filter select,
+	.sigap-audit-filter input {
+		padding: var(--space-2, 0.5rem);
+		border: 1px solid var(--color-border, #ccc);
+		background: var(--color-surface, #fff);
+		color: inherit;
+	}
+
+	.sigap-audit-filters__reset,
+	.sigap-audit-load-more {
+		padding: var(--space-2, 0.5rem) var(--space-3, 0.75rem);
+		border: 1px solid var(--color-border, #ccc);
+		background: var(--color-surface, #fff);
+		color: inherit;
+		cursor: pointer;
+	}
+
+	.sigap-audit-filters__reset:disabled,
+	.sigap-audit-load-more:disabled {
+		cursor: default;
+		opacity: 0.6;
+	}
+
+	.sigap-audit-count {
+		margin: 0 0 var(--space-3, 0.75rem);
+		font-size: var(--font-size-sm, 0.875rem);
+		color: var(--color-text-secondary, inherit);
+	}
+
+	.sigap-audit-row__time {
+		white-space: nowrap;
+	}
+
+	.sigap-audit-row__detail-line {
+		display: block;
+		font-size: var(--font-size-sm, 0.875rem);
+	}
+
+	.sigap-audit-load-more {
+		margin-top: var(--space-4, 1rem);
+	}
+</style>

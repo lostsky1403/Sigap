@@ -86,6 +86,15 @@ export interface BookAppointmentInput {
 	patientPhone: string;
 	appointmentTime: string;
 	notes?: string;
+	/**
+	 * P-18: explicit consent to process the booking data (data-processing
+	 * consent, text version "v1"). The Go booking handler requires it:
+	 * a booking without consent_given: true is answered 400 and creates
+	 * nothing. The form must not submit without the checkbox ticked.
+	 */
+	consentGiven: boolean;
+	/** Consent text version the citizen agreed to. Defaults to "v1". */
+	consentTextVersion?: string;
 }
 
 /**
@@ -116,7 +125,12 @@ export function bookAppointment(
 			patient_display_name: input.patientName,
 			patient_phone: input.patientPhone,
 			appointment_time: input.appointmentTime,
-			notes: input.notes
+			notes: input.notes,
+			// P-18: the consent ledger. The server is the authority — an
+			// unknown text version is answered 400 — but the client sends
+			// the version the citizen actually saw, not a hardcoded one.
+			consent_given: input.consentGiven,
+			consent_text_version: input.consentTextVersion ?? 'v1'
 		},
 		signal
 	});

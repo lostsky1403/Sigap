@@ -113,7 +113,14 @@ func TestValidateBookAppointment(t *testing.T) {
 		{"long_name", BookAppointmentRequest{FacilityID: "550e8400-e29b-41d4-a716-446655440000", ServiceUnitID: "550e8400-e29b-41d4-a716-446655440001", PractitionerScheduleID: "550e8400-e29b-41d4-a716-446655440002", PatientDisplayName: strings.Repeat("a", 101), PatientPhone: "081234567890", AppointmentTime: "2026-01-01T00:00:00Z"}, true},
 		{"short_phone", BookAppointmentRequest{FacilityID: "550e8400-e29b-41d4-a716-446655440000", ServiceUnitID: "550e8400-e29b-41d4-a716-446655440001", PractitionerScheduleID: "550e8400-e29b-41d4-a716-446655440002", PatientDisplayName: "Andi", PatientPhone: "0812", AppointmentTime: "2026-01-01T00:00:00Z"}, true},
 		{"empty_appointment_time", BookAppointmentRequest{FacilityID: "550e8400-e29b-41d4-a716-446655440000", ServiceUnitID: "550e8400-e29b-41d4-a716-446655440001", PractitionerScheduleID: "550e8400-e29b-41d4-a716-446655440002", PatientDisplayName: "Andi", PatientPhone: "081234567890", AppointmentTime: ""}, true},
-		{"valid", BookAppointmentRequest{FacilityID: "550e8400-e29b-41d4-a716-446655440000", ServiceUnitID: "550e8400-e29b-41d4-a716-446655440001", PractitionerScheduleID: "550e8400-e29b-41d4-a716-446655440002", PatientDisplayName: "Andi", PatientPhone: "081234567890", AppointmentTime: "2026-01-01T00:00:00Z"}, false},
+		// P-18: consent is a required input. A request that is valid in
+		// every other respect still fails without it, and an unknown text
+		// version fails rather than recording agreement against a text
+		// the server does not know. An empty version means v1.
+		{"missing_consent", BookAppointmentRequest{FacilityID: "550e8400-e29b-41d4-a716-446655440000", ServiceUnitID: "550e8400-e29b-41d4-a716-446655440001", PractitionerScheduleID: "550e8400-e29b-41d4-a716-446655440002", PatientDisplayName: "Andi", PatientPhone: "081234567890", AppointmentTime: "2026-01-01T00:00:00Z", ConsentGiven: false}, true},
+		{"unknown_consent_version", BookAppointmentRequest{FacilityID: "550e8400-e29b-41d4-a716-446655440000", ServiceUnitID: "550e8400-e29b-41d4-a716-446655440001", PractitionerScheduleID: "550e8400-e29b-41d4-a716-446655440002", PatientDisplayName: "Andi", PatientPhone: "081234567890", AppointmentTime: "2026-01-01T00:00:00Z", ConsentGiven: true, ConsentTextVersion: "v99"}, true},
+		{"valid", BookAppointmentRequest{FacilityID: "550e8400-e29b-41d4-a716-446655440000", ServiceUnitID: "550e8400-e29b-41d4-a716-446655440001", PractitionerScheduleID: "550e8400-e29b-41d4-a716-446655440002", PatientDisplayName: "Andi", PatientPhone: "081234567890", AppointmentTime: "2026-01-01T00:00:00Z", ConsentGiven: true}, false},
+		{"valid_explicit_version", BookAppointmentRequest{FacilityID: "550e8400-e29b-41d4-a716-446655440000", ServiceUnitID: "550e8400-e29b-41d4-a716-446655440001", PractitionerScheduleID: "550e8400-e29b-41d4-a716-446655440002", PatientDisplayName: "Andi", PatientPhone: "081234567890", AppointmentTime: "2026-01-01T00:00:00Z", ConsentGiven: true, ConsentTextVersion: "v1"}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -170,6 +170,32 @@ func TestRegistry_P15Policies(t *testing.T) {
 	}
 }
 
+// TestRegistry_P18Policies pins the two P-18 routes. The audit list
+// demands audit.read — the key that existed since migration 0017 but
+// gated nothing until this route, granted to super_admin only. The
+// consent withdrawal carries NO policy: like the claim it is proved by
+// check-in code + booking phone, not by a staff permission, so a
+// permission key here would 403 the very citizen it serves.
+func TestRegistry_P18Policies(t *testing.T) {
+	cases := []struct {
+		method, path, policy string
+	}{
+		{http.MethodGet, "/api/v1/admin/audit-events", "audit.read"},
+		{http.MethodGet, "/api/v1/admin/audit-events/", "audit.read"},
+		{http.MethodPost, "/api/v1/patient/appointments/consent/withdraw", ""},
+	}
+	for _, c := range cases {
+		rt, ok := Match(c.method, c.path)
+		if !ok {
+			t.Errorf("Match(%s,%s) not found", c.method, c.path)
+			continue
+		}
+		if rt.RequiredPolicy != c.policy {
+			t.Errorf("Match(%s,%s) policy=%q want %q", c.method, c.path, rt.RequiredPolicy, c.policy)
+		}
+	}
+}
+
 func TestDenyByDefault(t *testing.T) {
 	reached := false
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

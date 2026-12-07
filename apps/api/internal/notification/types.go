@@ -264,4 +264,9 @@ var (
 	ErrBodyLeakPhone         = errors.New("notification: body_template contains raw-phone-like digits")
 	ErrInvalidState          = errors.New("notification: operation not allowed in current state")
 	ErrNotFound              = errors.New("notification: not found")
+	// ErrConsentWithdrawn is returned by Enqueue when the appointment the
+	// send is about has a withdrawn booking consent (P-18, finding #4
+	// L5.2). A withdrawn consent refuses the send; it is not retried as
+	// a transient failure.
+	ErrConsentWithdrawn = errors.New("notification: consent withdrawn for this appointment")
 )
