@@ -39,6 +39,10 @@ const codes = [
 	'Uh7Yg-Tf6Rd'
 ];
 const totpURI = 'otpauth://totp/SIGAP:staff%40contoh.id?secret=JBSWY3DPEHPK3PXP&issuer=SIGAP';
+// Stand-in for the PNG data URL the server helper renders; the real render
+// is covered by `two-factor-qr.test.ts`. Presentation only needs a
+// data-URL-shaped string to distinguish "QR present" from "QR absent".
+const totpQR = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 beforeEach(() => {
 	document.body.innerHTML = '';
@@ -87,13 +91,16 @@ describe('two-factor settings page states', () => {
 				step: 'verify',
 				totpURI,
 				totpSecret: 'JBSWY3DPEHPK3PXP',
+				totpQR,
 				backupCodes: codes
 			}
 		});
 		await waitFor(() => expect(screen.getByTestId('verify-form')).toBeTruthy());
 		expect(screen.getByText('Pendaftaran belum selesai')).toBeTruthy();
-		// The secret is rendered in a readonly input for manual entry into
-		// the authenticator app.
+		// The enrolment QR is shown for scanning, with the manual secret
+		// still rendered below it as the fallback.
+		const qr = screen.getByTestId('two-factor-qr') as HTMLImageElement;
+		expect(qr.src).toBe(totpQR);
 		expect(
 			(document.querySelector('input#totp-secret') as HTMLInputElement)?.value
 		).toBe('JBSWY3DPEHPK3PXP');
@@ -109,6 +116,31 @@ describe('two-factor settings page states', () => {
 		expect(verifyForm.querySelector('input[name="code"]')).toBeTruthy();
 	});
 
+	it('falls back to manual entry when the QR could not be rendered', async () => {
+		render(Security, {
+			data: {
+				...baseData,
+				authConfigured: true,
+				userEmail: 'staff@contoh.id',
+				twoFactorEnabled: false
+			},
+			form: {
+				step: 'verify',
+				totpURI,
+				totpSecret: 'JBSWY3DPEHPK3PXP',
+				// The server answers '' when the QR could not be rendered:
+				// enrolment still works from the manual secret.
+				totpQR: '',
+				backupCodes: codes
+			}
+		});
+		await waitFor(() => expect(screen.getByTestId('verify-form')).toBeTruthy());
+		expect(screen.queryByTestId('two-factor-qr')).toBeNull();
+		expect(
+			(document.querySelector('input#totp-secret') as HTMLInputElement)?.value
+		).toBe('JBSWY3DPEHPK3PXP');
+	});
+
 	it('keeps the pending steps visible after a wrong verification code', async () => {
 		render(Security, {
 			data: {
@@ -120,6 +152,7 @@ describe('two-factor settings page states', () => {
 			form: {
 				message: 'Kode tidak cocok. Periksa kode Anda, lalu coba lagi.',
 				totpURI,
+				totpQR,
 				backupCodes: codes
 				// The literal is the verify action's failure payload. It goes
 				// through `unknown` because the generated ActionData union
@@ -132,6 +165,9 @@ describe('two-factor settings page states', () => {
 		await waitFor(() => expect(screen.getByTestId('auth-error')).toBeTruthy());
 		expect(screen.getByText('Kode tidak cocok. Periksa kode Anda, lalu coba lagi.')).toBeTruthy();
 		await waitFor(() => expect(screen.getByTestId('verify-form')).toBeTruthy());
+		// The QR is re-rendered from the round-tripped URI, so it stays on
+		// the page after a wrong code exactly as the secret does.
+		expect((screen.getByTestId('two-factor-qr') as HTMLImageElement).src).toBe(totpQR);
 		expect(screen.getByTestId('backup-codes').querySelectorAll('code')).toHaveLength(10);
 	});
 
@@ -232,6 +268,7 @@ describe('two-factor settings page states', () => {
 				step: 'verify',
 				totpURI,
 				totpSecret: 'JBSWY3DPEHPK3PXP',
+				totpQR: '',
 				backupCodes: codes
 			}
 		});

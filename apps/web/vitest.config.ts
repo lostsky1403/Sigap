@@ -22,11 +22,19 @@ import { defineConfig } from 'vitest/config';
  * resolves Svelte's server entry even under jsdom, so `mount()` is the
  * no-op `lifecycle_function_unavailable` stub and every component render
  * throws. Component tests cannot run without this line.
+ *
+ * That same condition makes `qrcode` resolve to its browser entry, whose
+ * `toDataURL` needs a real 2D canvas context that jsdom does not provide.
+ * The enrolment QR is rendered by `+page.server.ts`, which only ever runs
+ * on Node, where the package resolves to its server entry (PNG via pngjs).
+ * The alias below points the tests at that same server entry, so the helper
+ * and action tests exercise the render production actually uses.
  */
 export default defineConfig({
 	plugins: [sveltekit()],
 	resolve: {
-		conditions: ['browser']
+		conditions: ['browser'],
+		alias: [{ find: /^qrcode$/, replacement: 'qrcode/lib/server.js' }]
 	},
 	test: {
 		environment: 'jsdom',
