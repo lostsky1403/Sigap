@@ -231,6 +231,11 @@ async fn signature_is_hmac_not_plain_sha256() {
     // signed (visit_time.to_rfc3339()), and the queue number is the suffix
     // of the formatted number — so the test can recompute the signature
     // input byte-for-byte without guessing the engine's clock.
+    //
+    // P-17: the engine signs the CANONICAL phone, not the raw input, so
+    // the recomputed input uses "+6281299988885" for the "081299988885"
+    // request above.
+    let canonical_phone = "+6281299988885";
     let queue_number: i32 = resp
         .formatted_number
         .strip_prefix("TST-")
@@ -239,7 +244,7 @@ async fn signature_is_hmac_not_plain_sha256() {
         .expect("formatted number suffix must be numeric");
     let sig_input = format!(
         "{}|{}|{}|{}|{}",
-        phone, SIGNATURE_FACILITY_ID, queue_number, resp.formatted_number, resp.registered_at
+        canonical_phone, SIGNATURE_FACILITY_ID, queue_number, resp.formatted_number, resp.registered_at
     );
 
     let mut mac = Hmac::<Sha256>::new_from_slice(TEST_SIGNING_SECRET)

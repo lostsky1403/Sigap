@@ -199,16 +199,88 @@ func TestGenerateCheckinCode_Distinct(t *testing.T) {
 }
 
 func TestNormalizePhone(t *testing.T) {
-	cases := []struct{ in, want string }{
-		{"0812-3456-7890", "081234567890"},
-		{"+62 812 3456 7890", "6281234567890"},
-		{"12345", "12345"},
+	// P-17: the three accepted Indonesian spellings of one number
+	// collapse to one canonical +62 identity.
+	valid := []struct{ in, want string }{
+		{"081234567890", "+6281234567890"},
+		{"0812-3456-7890", "+6281234567890"},
+		{"0812 3456 7890", "+6281234567890"},
+		{"(0812) 3456-7890", "+6281234567890"},
+		{"6281234567890", "+6281234567890"},
+		{"+62 812 3456 7890", "+6281234567890"},
+		{"+6281234567890", "+6281234567890"},
+		{"021-9999999", "+62219999999"},
 	}
-	for _, c := range cases {
-		got := normalizePhone(c.in)
+	for _, c := range valid {
+		got, err := normalizePhone(c.in)
+		if err != nil {
+			t.Errorf("normalizePhone(%q) errored: %v", c.in, err)
+			continue
+		}
 		if got != c.want {
 			t.Errorf("normalizePhone(%q)=%q want %q", c.in, got, c.want)
 		}
+	}
+	// Fail closed, never stored raw: bare national numbers without the
+	// 0 trunk, other country codes, letters, and numbers outside
+	// 10-15 canonical digits are all refused.
+	invalid := []string{
+		"",
+		"   ",
+		"0812",
+		"81234567890",
+		"+12025550100",
+		"62812345678901234567890",
+		"0812abc7890",
+		"++6281234567890",
+		"0812 3456 7890 ext 1",
+	}
+	for _, in := range invalid {
+		if got, err := normalizePhone(in); err == nil {
+			t.Errorf("normalizePhone(%q)=%q want an error", in, got)
+		}
+	}
+}
+
+// TestPatientUpsert_FirstNameWins (P-17): the patient upsert must not
+// overwrite the stored name. The old "ON CONFLICT ... SET full_name =
+// EXCLUDED.full_name" let a typo — or a different family member booking
+// under the same number — silently rewrite the patient's identity. The
+// first recorded name wins; a later visit under the same canonical phone
+// reuses the row and keeps the name.
+//
+// Negative control: on the old code the second recordQueueTicket
+// overwrites the name to "Nama Kedua" and this test fails.
+func TestPatientUpsert_FirstNameWins(t *testing.T) {
+	pool, cleanup := newScopeTestPool(t)
+	defer cleanup()
+	ctx := context.Background()
+	orgID := uuid.NewString()
+	facID := uuid.NewString()
+	seedOrganization(ctx, pool, orgID, "Upsert Org", "Jawa Barat")
+	seedOrgFacility(ctx, pool, facID, "Upsert Facility", orgID)
+	h := NewBookingHandler(pool, nil)
+
+	phone := "+62812000000999"
+	if err := h.recordQueueTicket(ctx, time.Now(), uuid.NewString(), facID, "Nama Pertama", phone, "TST-0001"); err != nil {
+		t.Fatalf("first recordQueueTicket: %v", err)
+	}
+	if err := h.recordQueueTicket(ctx, time.Now(), uuid.NewString(), facID, "Nama Kedua", phone, "TST-0002"); err != nil {
+		t.Fatalf("second recordQueueTicket: %v", err)
+	}
+
+	var count int
+	var name string
+	if err := pool.QueryRow(ctx,
+		`SELECT COUNT(*), MIN(full_name) FROM patients WHERE phone = $1`, phone,
+	).Scan(&count, &name); err != nil {
+		t.Fatalf("read back patient: %v", err)
+	}
+	if count != 1 {
+		t.Errorf("expected exactly 1 patient row for %s, got %d", phone, count)
+	}
+	if name != "Nama Pertama" {
+		t.Errorf("expected the first recorded name to win, got %q", name)
 	}
 }
 
