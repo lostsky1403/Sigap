@@ -45,6 +45,10 @@ var patientPortalPaths = []struct {
 	{http.MethodGet, "/api/v1/patient/status?code=ABCDEF"},
 	{http.MethodGet, "/api/v1/patient/appointments"},
 	{http.MethodPost, "/api/v1/patient/appointments/claim"},
+	// P-18: consent withdrawal, proved by the same two facts as the
+	// claim (check-in code + booking phone). The Layer 2 body below is
+	// a valid code + phone pair for it too.
+	{http.MethodPost, "/api/v1/patient/appointments/consent/withdraw"},
 }
 
 // realPatientPortalMux builds a mux from the REAL patient portal

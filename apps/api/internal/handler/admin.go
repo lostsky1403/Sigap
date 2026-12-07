@@ -224,7 +224,7 @@ func (h *AdminHandler) ListFacilities(w http.ResponseWriter, r *http.Request) {
 			"success": true,
 			"data":    []facilityResponse{},
 		})
-		h.logAccess(r, actor, "facility.list", status, detail)
+		h.logAccess(r, actor, "facility.list", status, detail, "")
 		return
 	}
 
@@ -247,7 +247,7 @@ func (h *AdminHandler) ListFacilities(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal mengambil data fasilitas.")
-		h.logAccess(r, actor, "facility.list", "error", err.Error())
+		h.logAccess(r, actor, "facility.list", "error", err.Error(), "")
 		return
 	}
 	defer rows.Close()
@@ -259,7 +259,7 @@ func (h *AdminHandler) ListFacilities(w http.ResponseWriter, r *http.Request) {
 			&f.Provinsi, &f.Phone, &f.TotalBeds, &f.AvailableBeds, &f.IsActive, &f.ShortCode,
 			&f.Latitude, &f.Longitude, &f.IsDemo, &f.BedsUpdatedAt); err != nil {
 			writeError(w, http.StatusInternalServerError, "Gagal membaca data fasilitas.")
-			h.logAccess(r, actor, "facility.list", "error", err.Error())
+			h.logAccess(r, actor, "facility.list", "error", err.Error(), "")
 			return
 		}
 		results = append(results, f)
@@ -269,7 +269,7 @@ func (h *AdminHandler) ListFacilities(w http.ResponseWriter, r *http.Request) {
 		"success": true,
 		"data":    results,
 	})
-	h.logAccess(r, actor, "facility.list", "ok", fmt.Sprintf("count=%d", len(results)))
+	h.logAccess(r, actor, "facility.list", "ok", fmt.Sprintf("count=%d", len(results)), "")
 }
 
 // GetFacility handles GET /api/v1/admin/facilities/{id}.
@@ -284,7 +284,7 @@ func (h *AdminHandler) GetFacility(w http.ResponseWriter, r *http.Request) {
 	id := extractFacilityID(r.URL.Path)
 	if id == "" {
 		writeError(w, http.StatusBadRequest, "ID fasilitas tidak valid.")
-		h.logAccess(r, actor, "facility.get", "error", "missing id")
+		h.logAccess(r, actor, "facility.get", "error", "missing id", "")
 		return
 	}
 
@@ -296,7 +296,7 @@ func (h *AdminHandler) GetFacility(w http.ResponseWriter, r *http.Request) {
 	target, err := uuid.Parse(id)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "ID fasilitas tidak valid.")
-		h.logAccess(r, actor, "facility.get", "error", "invalid id")
+		h.logAccess(r, actor, "facility.get", "error", "invalid id", "")
 		return
 	}
 
@@ -306,12 +306,12 @@ func (h *AdminHandler) GetFacility(w http.ResponseWriter, r *http.Request) {
 	liveActor, scope, _, authorized := h.beginFacilityRead(r, actor, "facility.read")
 	if !authorized {
 		writeError(w, http.StatusNotFound, "Fasilitas tidak ditemukan.")
-		h.logAccess(r, actor, "facility.get", "not_found", "no facility.read facility authorized")
+		h.logAccess(r, actor, "facility.get", "not_found", "no facility.read facility authorized", id)
 		return
 	}
 	if decision := auth.AuthorizeFacilityRead(liveActor, scope, "facility.read", &target); !decision.Allowed {
 		writeError(w, http.StatusNotFound, "Fasilitas tidak ditemukan.")
-		h.logAccess(r, actor, "facility.get", "not_found", decision.Reason)
+		h.logAccess(r, actor, "facility.get", "not_found", decision.Reason, id)
 		return
 	}
 
@@ -329,11 +329,11 @@ func (h *AdminHandler) GetFacility(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			writeError(w, http.StatusNotFound, "Fasilitas tidak ditemukan.")
-			h.logAccess(r, actor, "facility.get", "not_found", id)
+			h.logAccess(r, actor, "facility.get", "not_found", id, id)
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "Gagal mengambil data fasilitas.")
-		h.logAccess(r, actor, "facility.get", "error", err.Error())
+		h.logAccess(r, actor, "facility.get", "error", err.Error(), id)
 		return
 	}
 
@@ -341,7 +341,7 @@ func (h *AdminHandler) GetFacility(w http.ResponseWriter, r *http.Request) {
 		"success": true,
 		"data":    f,
 	})
-	h.logAccess(r, actor, "facility.get", "ok", id)
+	h.logAccess(r, actor, "facility.get", "ok", id, id)
 }
 
 // CreateFacility handles POST /api/v1/admin/facilities.
@@ -352,12 +352,12 @@ func (h *AdminHandler) CreateFacility(w http.ResponseWriter, r *http.Request) {
 	var req CreateFacilityRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "Format permintaan tidak valid.")
-		h.logAccess(r, actor, "facility.created", "error", "invalid json")
+		h.logAccess(r, actor, "facility.created", "error", "invalid json", "")
 		return
 	}
 	if err := validateCreateFacility(req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
-		h.logAccess(r, actor, "facility.created", "validation_error", err.Error())
+		h.logAccess(r, actor, "facility.created", "validation_error", err.Error(), "")
 		return
 	}
 
@@ -371,7 +371,7 @@ func (h *AdminHandler) CreateFacility(w http.ResponseWriter, r *http.Request) {
 			detail = "scope resolution failed"
 		}
 		writeError(w, http.StatusNotFound, "Fasilitas tidak ditemukan.")
-		h.logAccess(r, actor, "facility.created", "error", detail)
+		h.logAccess(r, actor, "facility.created", "error", detail, "")
 		return
 	}
 
@@ -394,7 +394,7 @@ func (h *AdminHandler) CreateFacility(w http.ResponseWriter, r *http.Request) {
 	).Scan(&id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal membuat fasilitas.")
-		h.logAccess(r, actor, "facility.created", "error", err.Error())
+		h.logAccess(r, actor, "facility.created", "error", err.Error(), "")
 		return
 	}
 
@@ -402,7 +402,7 @@ func (h *AdminHandler) CreateFacility(w http.ResponseWriter, r *http.Request) {
 		"success": true,
 		"data":    map[string]string{"id": id},
 	})
-	h.logAccess(r, actor, "facility.created", "ok", id)
+	h.logAccess(r, actor, "facility.created", "ok", id, id)
 }
 
 // UpdateFacility handles PATCH /api/v1/admin/facilities/{id}.
@@ -412,19 +412,19 @@ func (h *AdminHandler) UpdateFacility(w http.ResponseWriter, r *http.Request) {
 	id := extractFacilityID(r.URL.Path)
 	if id == "" {
 		writeError(w, http.StatusBadRequest, "ID fasilitas tidak valid.")
-		h.logAccess(r, actor, "facility.updated", "error", "missing id")
+		h.logAccess(r, actor, "facility.updated", "error", "missing id", "")
 		return
 	}
 
 	var req UpdateFacilityRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "Format permintaan tidak valid.")
-		h.logAccess(r, actor, "facility.updated", "error", "invalid json")
+		h.logAccess(r, actor, "facility.updated", "error", "invalid json", id)
 		return
 	}
 	if err := validateUpdateFacility(req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
-		h.logAccess(r, actor, "facility.updated", "validation_error", err.Error())
+		h.logAccess(r, actor, "facility.updated", "validation_error", err.Error(), id)
 		return
 	}
 
@@ -507,7 +507,7 @@ func (h *AdminHandler) UpdateFacility(w http.ResponseWriter, r *http.Request) {
 
 	if len(setClauses) == 0 {
 		writeError(w, http.StatusBadRequest, "Tidak ada field yang diupdate.")
-		h.logAccess(r, actor, "facility.updated", "error", "no fields")
+		h.logAccess(r, actor, "facility.updated", "error", "no fields", id)
 		return
 	}
 
@@ -526,19 +526,19 @@ func (h *AdminHandler) UpdateFacility(w http.ResponseWriter, r *http.Request) {
 			detail = "scope resolution failed"
 		}
 		writeError(w, http.StatusNotFound, "Fasilitas tidak ditemukan.")
-		h.logAccess(r, actor, "facility.updated", "error", detail)
+		h.logAccess(r, actor, "facility.updated", "error", detail, id)
 		return
 	}
 
 	targetFacility, err := uuid.Parse(id)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "ID fasilitas tidak valid.")
-		h.logAccess(r, actor, "facility.updated", "error", "invalid facility id")
+		h.logAccess(r, actor, "facility.updated", "error", "invalid facility id", id)
 		return
 	}
 	if decision := auth.AuthorizeFacilityMutation(actor, scope, "facility.manage", targetFacility); !decision.Allowed {
 		writeError(w, http.StatusNotFound, "Fasilitas tidak ditemukan.")
-		h.logAccess(r, actor, "facility.updated", "not_found", decision.Reason)
+		h.logAccess(r, actor, "facility.updated", "not_found", decision.Reason, id)
 		return
 	}
 
@@ -552,12 +552,12 @@ func (h *AdminHandler) UpdateFacility(w http.ResponseWriter, r *http.Request) {
 	res, err := h.pool.Exec(ctx, query, args...)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal mengupdate fasilitas.")
-		h.logAccess(r, actor, "facility.updated", "error", err.Error())
+		h.logAccess(r, actor, "facility.updated", "error", err.Error(), id)
 		return
 	}
 	if res.RowsAffected() == 0 {
 		writeError(w, http.StatusNotFound, "Fasilitas tidak ditemukan.")
-		h.logAccess(r, actor, "facility.updated", "not_found", id)
+		h.logAccess(r, actor, "facility.updated", "not_found", id, id)
 		return
 	}
 
@@ -576,7 +576,7 @@ func (h *AdminHandler) UpdateFacility(w http.ResponseWriter, r *http.Request) {
 		"success": true,
 		"data":    map[string]string{"id": id},
 	})
-	h.logAccess(r, actor, "facility.updated", "ok", id)
+	h.logAccess(r, actor, "facility.updated", "ok", id, id)
 }
 
 // publishBedUpdated re-reads a facility's bed counts and stamp, then
@@ -601,7 +601,7 @@ func (h *AdminHandler) DeactivateFacility(w http.ResponseWriter, r *http.Request
 	id := extractFacilityID(r.URL.Path)
 	if id == "" {
 		writeError(w, http.StatusBadRequest, "ID fasilitas tidak valid.")
-		h.logAccess(r, actor, "facility.deactivated", "error", "missing id")
+		h.logAccess(r, actor, "facility.deactivated", "error", "missing id", "")
 		return
 	}
 
@@ -615,19 +615,19 @@ func (h *AdminHandler) DeactivateFacility(w http.ResponseWriter, r *http.Request
 			detail = "scope resolution failed"
 		}
 		writeError(w, http.StatusNotFound, "Fasilitas tidak ditemukan.")
-		h.logAccess(r, actor, "facility.deactivated", "error", detail)
+		h.logAccess(r, actor, "facility.deactivated", "error", detail, id)
 		return
 	}
 
 	targetFacility, err := uuid.Parse(id)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "ID fasilitas tidak valid.")
-		h.logAccess(r, actor, "facility.deactivated", "error", "invalid facility id")
+		h.logAccess(r, actor, "facility.deactivated", "error", "invalid facility id", id)
 		return
 	}
 	if decision := auth.AuthorizeFacilityMutation(actor, scope, "facility.manage", targetFacility); !decision.Allowed {
 		writeError(w, http.StatusNotFound, "Fasilitas tidak ditemukan.")
-		h.logAccess(r, actor, "facility.deactivated", "not_found", decision.Reason)
+		h.logAccess(r, actor, "facility.deactivated", "not_found", decision.Reason, id)
 		return
 	}
 
@@ -641,12 +641,12 @@ func (h *AdminHandler) DeactivateFacility(w http.ResponseWriter, r *http.Request
 	res, err := h.pool.Exec(ctx, query, args...)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal menonaktifkan fasilitas.")
-		h.logAccess(r, actor, "facility.deactivated", "error", err.Error())
+		h.logAccess(r, actor, "facility.deactivated", "error", err.Error(), id)
 		return
 	}
 	if res.RowsAffected() == 0 {
 		writeError(w, http.StatusNotFound, "Fasilitas tidak ditemukan.")
-		h.logAccess(r, actor, "facility.deactivated", "not_found", id)
+		h.logAccess(r, actor, "facility.deactivated", "not_found", id, id)
 		return
 	}
 
@@ -654,7 +654,7 @@ func (h *AdminHandler) DeactivateFacility(w http.ResponseWriter, r *http.Request
 		"success": true,
 		"data":    map[string]string{"id": id, "is_active": "false"},
 	})
-	h.logAccess(r, actor, "facility.deactivated", "ok", id)
+	h.logAccess(r, actor, "facility.deactivated", "ok", id, id)
 }
 
 // ReactivateFacility handles PATCH /api/v1/admin/facilities/{id}/reactivate.
@@ -672,7 +672,7 @@ func (h *AdminHandler) ReactivateFacility(w http.ResponseWriter, r *http.Request
 	id := extractFacilityID(r.URL.Path)
 	if id == "" {
 		writeError(w, http.StatusBadRequest, "ID fasilitas tidak valid.")
-		h.logAccess(r, actor, "facility.reactivated", "error", "missing id")
+		h.logAccess(r, actor, "facility.reactivated", "error", "missing id", "")
 		return
 	}
 
@@ -686,19 +686,19 @@ func (h *AdminHandler) ReactivateFacility(w http.ResponseWriter, r *http.Request
 			detail = "scope resolution failed"
 		}
 		writeError(w, http.StatusNotFound, "Fasilitas tidak ditemukan.")
-		h.logAccess(r, actor, "facility.reactivated", "error", detail)
+		h.logAccess(r, actor, "facility.reactivated", "error", detail, id)
 		return
 	}
 
 	targetFacility, err := uuid.Parse(id)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "ID fasilitas tidak valid.")
-		h.logAccess(r, actor, "facility.reactivated", "error", "invalid facility id")
+		h.logAccess(r, actor, "facility.reactivated", "error", "invalid facility id", id)
 		return
 	}
 	if decision := auth.AuthorizeFacilityMutation(actor, scope, "facility.manage", targetFacility); !decision.Allowed {
 		writeError(w, http.StatusNotFound, "Fasilitas tidak ditemukan.")
-		h.logAccess(r, actor, "facility.reactivated", "not_found", decision.Reason)
+		h.logAccess(r, actor, "facility.reactivated", "not_found", decision.Reason, id)
 		return
 	}
 
@@ -712,12 +712,12 @@ func (h *AdminHandler) ReactivateFacility(w http.ResponseWriter, r *http.Request
 	res, err := h.pool.Exec(ctx, query, args...)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal mengaktifkan kembali fasilitas.")
-		h.logAccess(r, actor, "facility.reactivated", "error", err.Error())
+		h.logAccess(r, actor, "facility.reactivated", "error", err.Error(), id)
 		return
 	}
 	if res.RowsAffected() == 0 {
 		writeError(w, http.StatusNotFound, "Fasilitas tidak ditemukan.")
-		h.logAccess(r, actor, "facility.reactivated", "not_found", id)
+		h.logAccess(r, actor, "facility.reactivated", "not_found", id, id)
 		return
 	}
 
@@ -725,7 +725,7 @@ func (h *AdminHandler) ReactivateFacility(w http.ResponseWriter, r *http.Request
 		"success": true,
 		"data":    map[string]string{"id": id, "is_active": "true"},
 	})
-	h.logAccess(r, actor, "facility.reactivated", "ok", id)
+	h.logAccess(r, actor, "facility.reactivated", "ok", id, id)
 }
 
 // facilityChildCounts is one count per table that references facilities,
@@ -792,14 +792,14 @@ func (h *AdminHandler) DeleteFacility(w http.ResponseWriter, r *http.Request) {
 	id := extractFacilityID(r.URL.Path)
 	if id == "" {
 		writeError(w, http.StatusBadRequest, "ID fasilitas tidak valid.")
-		h.logAccess(r, actor, "facility.deleted", "error", "missing id")
+		h.logAccess(r, actor, "facility.deleted", "error", "missing id", "")
 		return
 	}
 
 	targetFacility, err := uuid.Parse(id)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "ID fasilitas tidak valid.")
-		h.logAccess(r, actor, "facility.deleted", "error", "invalid facility id")
+		h.logAccess(r, actor, "facility.deleted", "error", "invalid facility id", id)
 		return
 	}
 
@@ -813,19 +813,19 @@ func (h *AdminHandler) DeleteFacility(w http.ResponseWriter, r *http.Request) {
 			detail = "scope resolution failed"
 		}
 		writeError(w, http.StatusNotFound, "Fasilitas tidak ditemukan.")
-		h.logAccess(r, actor, "facility.deleted", "error", detail)
+		h.logAccess(r, actor, "facility.deleted", "error", detail, id)
 		return
 	}
 	if decision := auth.AuthorizeFacilityMutation(actor, scope, "facility.manage", targetFacility); !decision.Allowed {
 		writeError(w, http.StatusNotFound, "Fasilitas tidak ditemukan.")
-		h.logAccess(r, actor, "facility.deleted", "not_found", decision.Reason)
+		h.logAccess(r, actor, "facility.deleted", "not_found", decision.Reason, id)
 		return
 	}
 
 	tx, err := h.pool.Begin(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal menghapus fasilitas.")
-		h.logAccess(r, actor, "facility.deleted", "error", err.Error())
+		h.logAccess(r, actor, "facility.deleted", "error", err.Error(), id)
 		return
 	}
 	defer tx.Rollback(ctx)
@@ -843,11 +843,11 @@ func (h *AdminHandler) DeleteFacility(w http.ResponseWriter, r *http.Request) {
 	if err := tx.QueryRow(ctx, lockQuery, lockArgs...).Scan(&lockedID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "Fasilitas tidak ditemukan.")
-			h.logAccess(r, actor, "facility.deleted", "not_found", id)
+			h.logAccess(r, actor, "facility.deleted", "not_found", id, id)
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "Gagal menghapus fasilitas.")
-		h.logAccess(r, actor, "facility.deleted", "error", err.Error())
+		h.logAccess(r, actor, "facility.deleted", "error", err.Error(), id)
 		return
 	}
 
@@ -870,29 +870,29 @@ func (h *AdminHandler) DeleteFacility(w http.ResponseWriter, r *http.Request) {
 		&counts.counters, &counts.roleGrants, &counts.auditEvents,
 		&counts.notifications); err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal menghapus fasilitas.")
-		h.logAccess(r, actor, "facility.deleted", "error", err.Error())
+		h.logAccess(r, actor, "facility.deleted", "error", err.Error(), id)
 		return
 	}
 	if blocked := describeBlockingChildren(counts); blocked != "" {
 		writeError(w, http.StatusConflict, "Fasilitas ini tidak dapat dihapus karena "+blocked+". Nonaktifkan saja bila faskes tidak lagi beroperasi.")
-		h.logAccess(r, actor, "facility.deleted", "denied", blocked)
+		h.logAccess(r, actor, "facility.deleted", "denied", blocked, id)
 		return
 	}
 
 	tag, err := tx.Exec(ctx, `DELETE FROM facilities WHERE id = $1`, id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal menghapus fasilitas.")
-		h.logAccess(r, actor, "facility.deleted", "error", err.Error())
+		h.logAccess(r, actor, "facility.deleted", "error", err.Error(), id)
 		return
 	}
 	if tag.RowsAffected() == 0 {
 		writeError(w, http.StatusNotFound, "Fasilitas tidak ditemukan.")
-		h.logAccess(r, actor, "facility.deleted", "not_found", id)
+		h.logAccess(r, actor, "facility.deleted", "not_found", id, id)
 		return
 	}
 	if err := tx.Commit(ctx); err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal menghapus fasilitas.")
-		h.logAccess(r, actor, "facility.deleted", "error", err.Error())
+		h.logAccess(r, actor, "facility.deleted", "error", err.Error(), id)
 		return
 	}
 
@@ -900,7 +900,7 @@ func (h *AdminHandler) DeleteFacility(w http.ResponseWriter, r *http.Request) {
 		"success": true,
 		"data":    map[string]string{"id": id},
 	})
-	h.logAccess(r, actor, "facility.deleted", "ok", id)
+	h.logAccess(r, actor, "facility.deleted", "ok", id, id)
 }
 
 // FacilitiesRouter dispatches facility admin requests by method and path suffix.
@@ -1108,13 +1108,14 @@ func extractFacilityID(path string) string {
 // --- Audit helpers ---
 
 // logAccess records an audit event for admin endpoint access with privacy-safe metadata.
-func (h *AdminHandler) logAccess(r *http.Request, actor identity.Actor, action, status, detail string) {
+func (h *AdminHandler) logAccess(r *http.Request, actor identity.Actor, action, status, detail, facilityID string) {
 	if h.audit == nil {
 		return
 	}
 	h.audit.LogEvent(r.Context(), audit.Event{
 		Action:       action,
 		ResourceType: "facility",
+		FacilityID:   facilityID,
 		ActorType:    string(actor.Type),
 		ActorUserID:  actor.AuditUserID(),
 		RequestID:    identity.RequestIDFromContext(r.Context()),
@@ -1227,14 +1228,14 @@ func (h *AdminHandler) ListQueueTickets(w http.ResponseWriter, r *http.Request) 
 			"success": true,
 			"data":    []queueTicketResponse{},
 		})
-		h.logQueueAccess(r, actor, "queue.list", status, detail)
+		h.logQueueAccess(r, actor, "queue.list", status, detail, "")
 		return
 	}
 
 	dayStart, dayEnd, derr := resolveServiceDay(r.URL.Query().Get("date"))
 	if derr != nil {
 		writeError(w, http.StatusBadRequest, "Format tanggal tidak valid. Gunakan YYYY-MM-DD.")
-		h.logQueueAccess(r, actor, "queue.list", "validation_error", "invalid date")
+		h.logQueueAccess(r, actor, "queue.list", "validation_error", "invalid date", "")
 		return
 	}
 
@@ -1251,7 +1252,7 @@ func (h *AdminHandler) ListQueueTickets(w http.ResponseWriter, r *http.Request) 
 	rows, err := h.pool.Query(ctx, query, args...)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal mengambil data antrean.")
-		h.logQueueAccess(r, actor, "queue.list", "error", err.Error())
+		h.logQueueAccess(r, actor, "queue.list", "error", err.Error(), "")
 		return
 	}
 	defer rows.Close()
@@ -1262,7 +1263,7 @@ func (h *AdminHandler) ListQueueTickets(w http.ResponseWriter, r *http.Request) 
 		if err := rows.Scan(&t.ID, &t.FacilityID, &t.QueueNumber, &t.FormattedNumber,
 			&t.Status, &t.RegisteredAt, &t.CalledAt, &t.CompletedAt); err != nil {
 			writeError(w, http.StatusInternalServerError, "Gagal membaca data antrean.")
-			h.logQueueAccess(r, actor, "queue.list", "error", err.Error())
+			h.logQueueAccess(r, actor, "queue.list", "error", err.Error(), "")
 			return
 		}
 		results = append(results, t)
@@ -1272,7 +1273,7 @@ func (h *AdminHandler) ListQueueTickets(w http.ResponseWriter, r *http.Request) 
 		"success": true,
 		"data":    results,
 	})
-	h.logQueueAccess(r, actor, "queue.list", "ok", fmt.Sprintf("count=%d", len(results)))
+	h.logQueueAccess(r, actor, "queue.list", "ok", fmt.Sprintf("count=%d", len(results)), "")
 }
 
 // GetQueueTicket handles GET /api/v1/admin/queues/{id}.
@@ -1287,7 +1288,7 @@ func (h *AdminHandler) GetQueueTicket(w http.ResponseWriter, r *http.Request) {
 	id := extractQueueTicketID(r.URL.Path)
 	if id == "" {
 		writeError(w, http.StatusBadRequest, "ID antrean tidak valid.")
-		h.logQueueAccess(r, actor, "queue.read", "error", "missing id")
+		h.logQueueAccess(r, actor, "queue.read", "error", "missing id", "")
 		return
 	}
 
@@ -1296,14 +1297,14 @@ func (h *AdminHandler) GetQueueTicket(w http.ResponseWriter, r *http.Request) {
 
 	if _, err := uuid.Parse(id); err != nil {
 		writeError(w, http.StatusNotFound, "Antrean tidak ditemukan.")
-		h.logQueueAccess(r, actor, "queue.read", "not_found", "invalid id")
+		h.logQueueAccess(r, actor, "queue.read", "not_found", "invalid id", "")
 		return
 	}
 
 	liveActor, scope, _, authorized := h.beginFacilityRead(r, actor, "queue.read")
 	if !authorized {
 		writeError(w, http.StatusNotFound, "Antrean tidak ditemukan.")
-		h.logQueueAccess(r, actor, "queue.read", "not_found", "no queue.read facility authorized")
+		h.logQueueAccess(r, actor, "queue.read", "not_found", "no queue.read facility authorized", "")
 		return
 	}
 
@@ -1312,17 +1313,17 @@ func (h *AdminHandler) GetQueueTicket(w http.ResponseWriter, r *http.Request) {
 		`SELECT facility_id FROM queue_tickets WHERE id = $1`, id).Scan(&ticketFacilityID); err != nil {
 		if err == pgx.ErrNoRows {
 			writeError(w, http.StatusNotFound, "Antrean tidak ditemukan.")
-			h.logQueueAccess(r, actor, "queue.read", "not_found", id)
+			h.logQueueAccess(r, actor, "queue.read", "not_found", id, "")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "Gagal mengambil data antrean.")
-		h.logQueueAccess(r, actor, "queue.read", "error", err.Error())
+		h.logQueueAccess(r, actor, "queue.read", "error", err.Error(), "")
 		return
 	}
 
 	if decision := auth.AuthorizeFacilityRead(liveActor, scope, "queue.read", ticketFacilityID); !decision.Allowed {
 		writeError(w, http.StatusNotFound, "Antrean tidak ditemukan.")
-		h.logQueueAccess(r, actor, "queue.read", "forbidden", decision.Reason)
+		h.logQueueAccess(r, actor, "queue.read", "forbidden", decision.Reason, facilityIDString(ticketFacilityID))
 		return
 	}
 
@@ -1337,11 +1338,11 @@ func (h *AdminHandler) GetQueueTicket(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			writeError(w, http.StatusNotFound, "Antrean tidak ditemukan.")
-			h.logQueueAccess(r, actor, "queue.read", "not_found", id)
+			h.logQueueAccess(r, actor, "queue.read", "not_found", id, facilityIDString(ticketFacilityID))
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "Gagal mengambil data antrean.")
-		h.logQueueAccess(r, actor, "queue.read", "error", err.Error())
+		h.logQueueAccess(r, actor, "queue.read", "error", err.Error(), facilityIDString(ticketFacilityID))
 		return
 	}
 
@@ -1349,7 +1350,7 @@ func (h *AdminHandler) GetQueueTicket(w http.ResponseWriter, r *http.Request) {
 		"success": true,
 		"data":    t,
 	})
-	h.logQueueAccess(r, actor, "queue.read", "ok", id)
+	h.logQueueAccess(r, actor, "queue.read", "ok", id, facilityIDString(ticketFacilityID))
 }
 
 // UpdateQueueStatus handles PATCH /api/v1/admin/queues/{id}/status.
@@ -1359,7 +1360,7 @@ func (h *AdminHandler) UpdateQueueStatus(w http.ResponseWriter, r *http.Request)
 	id := extractQueueTicketID(r.URL.Path)
 	if id == "" {
 		writeError(w, http.StatusBadRequest, "ID antrean tidak valid.")
-		h.logQueueAccess(r, actor, "queue.status_updated", "error", "missing id")
+		h.logQueueAccess(r, actor, "queue.status_updated", "error", "missing id", "")
 		return
 	}
 
@@ -1368,7 +1369,7 @@ func (h *AdminHandler) UpdateQueueStatus(w http.ResponseWriter, r *http.Request)
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "Format permintaan tidak valid.")
-		h.logQueueAccess(r, actor, "queue.status_updated", "error", "invalid json")
+		h.logQueueAccess(r, actor, "queue.status_updated", "error", "invalid json", "")
 		return
 	}
 
@@ -1382,7 +1383,7 @@ func (h *AdminHandler) UpdateQueueStatus(w http.ResponseWriter, r *http.Request)
 			detail = "scope resolution failed"
 		}
 		writeError(w, http.StatusNotFound, "Antrean tidak ditemukan.")
-		h.logQueueAccess(r, actor, "queue.status_updated", "error", detail)
+		h.logQueueAccess(r, actor, "queue.status_updated", "error", detail, "")
 		return
 	}
 
@@ -1399,11 +1400,11 @@ func (h *AdminHandler) UpdateQueueStatus(w http.ResponseWriter, r *http.Request)
 		if err != nil {
 			if err == pgx.ErrNoRows {
 				writeError(w, http.StatusNotFound, "Antrean tidak ditemukan.")
-				h.logQueueAccess(r, actor, "queue.status_updated", "not_found", id)
+				h.logQueueAccess(r, actor, "queue.status_updated", "not_found", id, "")
 				return
 			}
 			writeError(w, http.StatusInternalServerError, "Gagal mengambil data antrean.")
-			h.logQueueAccess(r, actor, "queue.status_updated", "error", err.Error())
+			h.logQueueAccess(r, actor, "queue.status_updated", "error", err.Error(), "")
 			return
 		}
 		ticketFacilityID = &ticketFacility
@@ -1412,27 +1413,28 @@ func (h *AdminHandler) UpdateQueueStatus(w http.ResponseWriter, r *http.Request)
 	if ticketFacilityID != nil {
 		if decision := auth.AuthorizeFacilityMutation(actor, scope, "queue.manage", *ticketFacilityID); !decision.Allowed {
 			writeError(w, http.StatusNotFound, "Antrean tidak ditemukan.")
-			h.logQueueAccess(r, actor, "queue.status_updated", "not_found", decision.Reason)
+			h.logQueueAccess(r, actor, "queue.status_updated", "not_found", decision.Reason, facilityIDString(ticketFacilityID))
 			return
 		}
 	}
 
 	var currentStatus string
-	selectQuery := `SELECT status FROM queue_tickets WHERE id = $1`
+	var statusFacility uuid.UUID
+	selectQuery := `SELECT status, facility_id FROM queue_tickets WHERE id = $1`
 	selectArgs := []any{id}
 	if !scope.Unrestricted {
-		selectQuery = `SELECT status FROM queue_tickets WHERE id = $1 AND facility_id = ANY($2)`
+		selectQuery = `SELECT status, facility_id FROM queue_tickets WHERE id = $1 AND facility_id = ANY($2)`
 		selectArgs = []any{id, scope.IDs}
 	}
-	err := h.pool.QueryRow(ctx, selectQuery, selectArgs...).Scan(&currentStatus)
+	err := h.pool.QueryRow(ctx, selectQuery, selectArgs...).Scan(&currentStatus, &statusFacility)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			writeError(w, http.StatusNotFound, "Antrean tidak ditemukan.")
-			h.logQueueAccess(r, actor, "queue.status_updated", "not_found", id)
+			h.logQueueAccess(r, actor, "queue.status_updated", "not_found", id, facilityIDString(ticketFacilityID))
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "Gagal mengambil status antrean.")
-		h.logQueueAccess(r, actor, "queue.status_updated", "error", err.Error())
+		h.logQueueAccess(r, actor, "queue.status_updated", "error", err.Error(), facilityIDString(ticketFacilityID))
 		return
 	}
 
@@ -1440,7 +1442,7 @@ func (h *AdminHandler) UpdateQueueStatus(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest,
 			fmt.Sprintf("Transisi status tidak valid: %s → %s.", currentStatus, req.Status))
 		h.logQueueAccess(r, actor, "queue.status_updated", "validation_error",
-			fmt.Sprintf("%s → %s", currentStatus, req.Status))
+			fmt.Sprintf("%s → %s", currentStatus, req.Status), facilityIDString(&statusFacility))
 		return
 	}
 
@@ -1473,7 +1475,7 @@ func (h *AdminHandler) UpdateQueueStatus(w http.ResponseWriter, r *http.Request)
 	_, err = h.pool.Exec(ctx, query, args...)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal memperbarui status antrean.")
-		h.logQueueAccess(r, actor, "queue.status_updated", "error", err.Error())
+		h.logQueueAccess(r, actor, "queue.status_updated", "error", err.Error(), facilityIDString(&statusFacility))
 		return
 	}
 
@@ -1486,7 +1488,7 @@ func (h *AdminHandler) UpdateQueueStatus(w http.ResponseWriter, r *http.Request)
 		},
 	})
 	h.logQueueAccess(r, actor, "queue.status_updated", "ok",
-		fmt.Sprintf("%s → %s", currentStatus, req.Status))
+		fmt.Sprintf("%s → %s", currentStatus, req.Status), facilityIDString(&statusFacility))
 }
 
 // QueuesRouter dispatches queue admin requests.
@@ -1547,13 +1549,14 @@ func extractQueueTicketID(path string) string {
 }
 
 // logQueueAccess records an audit event for queue admin endpoint access.
-func (h *AdminHandler) logQueueAccess(r *http.Request, actor identity.Actor, action, status, detail string) {
+func (h *AdminHandler) logQueueAccess(r *http.Request, actor identity.Actor, action, status, detail, facilityID string) {
 	if h.audit == nil {
 		return
 	}
 	h.audit.LogEvent(r.Context(), audit.Event{
 		Action:       action,
 		ResourceType: "queue",
+		FacilityID:   facilityID,
 		ActorType:    string(actor.Type),
 		ActorUserID:  actor.AuditUserID(),
 		RequestID:    identity.RequestIDFromContext(r.Context()),
@@ -1604,7 +1607,7 @@ func (h *AdminHandler) ListServiceUnits(w http.ResponseWriter, r *http.Request) 
 	actor := identity.ActorFromContext(r.Context())
 	if h.pool == nil {
 		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
-		h.logServiceUnitAccess(r, actor, "service_unit.list", "error", "nil pool")
+		h.logServiceUnitAccess(r, actor, "service_unit.list", "error", "nil pool", "")
 		return
 	}
 
@@ -1623,7 +1626,7 @@ func (h *AdminHandler) ListServiceUnits(w http.ResponseWriter, r *http.Request) 
 			"success": true,
 			"data":    []serviceUnitResponse{},
 		})
-		h.logServiceUnitAccess(r, actor, "service_unit.list", status, detail)
+		h.logServiceUnitAccess(r, actor, "service_unit.list", status, detail, "")
 		return
 	}
 
@@ -1639,7 +1642,7 @@ func (h *AdminHandler) ListServiceUnits(w http.ResponseWriter, r *http.Request) 
 	rows, err := h.pool.Query(ctx, query, args...)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal mengambil data unit layanan.")
-		h.logServiceUnitAccess(r, actor, "service_unit.list", "error", err.Error())
+		h.logServiceUnitAccess(r, actor, "service_unit.list", "error", err.Error(), "")
 		return
 	}
 	defer rows.Close()
@@ -1649,7 +1652,7 @@ func (h *AdminHandler) ListServiceUnits(w http.ResponseWriter, r *http.Request) 
 		var u serviceUnitResponse
 		if err := rows.Scan(&u.ID, &u.FacilityID, &u.Name, &u.Code, &u.Description, &u.IsActive); err != nil {
 			writeError(w, http.StatusInternalServerError, "Gagal membaca data unit layanan.")
-			h.logServiceUnitAccess(r, actor, "service_unit.list", "error", err.Error())
+			h.logServiceUnitAccess(r, actor, "service_unit.list", "error", err.Error(), "")
 			return
 		}
 		results = append(results, u)
@@ -1659,7 +1662,7 @@ func (h *AdminHandler) ListServiceUnits(w http.ResponseWriter, r *http.Request) 
 		"success": true,
 		"data":    results,
 	})
-	h.logServiceUnitAccess(r, actor, "service_unit.list", "ok", fmt.Sprintf("count=%d", len(results)))
+	h.logServiceUnitAccess(r, actor, "service_unit.list", "ok", fmt.Sprintf("count=%d", len(results)), "")
 }
 
 // GetServiceUnit handles GET /api/v1/admin/service-units/{id}.
@@ -1671,13 +1674,13 @@ func (h *AdminHandler) GetServiceUnit(w http.ResponseWriter, r *http.Request) {
 	actor := identity.ActorFromContext(r.Context())
 	if h.pool == nil {
 		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
-		h.logServiceUnitAccess(r, actor, "service_unit.get", "error", "nil pool")
+		h.logServiceUnitAccess(r, actor, "service_unit.get", "error", "nil pool", "")
 		return
 	}
 	id := extractServiceUnitID(r.URL.Path)
 	if id == "" {
 		writeError(w, http.StatusBadRequest, "ID unit layanan tidak valid.")
-		h.logServiceUnitAccess(r, actor, "service_unit.get", "error", "missing id")
+		h.logServiceUnitAccess(r, actor, "service_unit.get", "error", "missing id", "")
 		return
 	}
 
@@ -1686,14 +1689,14 @@ func (h *AdminHandler) GetServiceUnit(w http.ResponseWriter, r *http.Request) {
 
 	if _, err := uuid.Parse(id); err != nil {
 		writeError(w, http.StatusNotFound, "Unit layanan tidak ditemukan.")
-		h.logServiceUnitAccess(r, actor, "service_unit.get", "not_found", "invalid id")
+		h.logServiceUnitAccess(r, actor, "service_unit.get", "not_found", "invalid id", "")
 		return
 	}
 
 	liveActor, scope, _, authorized := h.beginFacilityRead(r, actor, "schedule.read")
 	if !authorized {
 		writeError(w, http.StatusNotFound, "Unit layanan tidak ditemukan.")
-		h.logServiceUnitAccess(r, actor, "service_unit.get", "not_found", "no schedule.read facility authorized")
+		h.logServiceUnitAccess(r, actor, "service_unit.get", "not_found", "no schedule.read facility authorized", "")
 		return
 	}
 
@@ -1702,17 +1705,17 @@ func (h *AdminHandler) GetServiceUnit(w http.ResponseWriter, r *http.Request) {
 		`SELECT facility_id FROM service_units WHERE id = $1`, id).Scan(&unitFacilityID); err != nil {
 		if err == pgx.ErrNoRows {
 			writeError(w, http.StatusNotFound, "Unit layanan tidak ditemukan.")
-			h.logServiceUnitAccess(r, actor, "service_unit.get", "not_found", id)
+			h.logServiceUnitAccess(r, actor, "service_unit.get", "not_found", id, "")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "Gagal mengambil data unit layanan.")
-		h.logServiceUnitAccess(r, actor, "service_unit.get", "error", err.Error())
+		h.logServiceUnitAccess(r, actor, "service_unit.get", "error", err.Error(), "")
 		return
 	}
 
 	if decision := auth.AuthorizeFacilityRead(liveActor, scope, "schedule.read", unitFacilityID); !decision.Allowed {
 		writeError(w, http.StatusNotFound, "Unit layanan tidak ditemukan.")
-		h.logServiceUnitAccess(r, actor, "service_unit.get", "forbidden", decision.Reason)
+		h.logServiceUnitAccess(r, actor, "service_unit.get", "forbidden", decision.Reason, facilityIDString(unitFacilityID))
 		return
 	}
 
@@ -1726,11 +1729,11 @@ func (h *AdminHandler) GetServiceUnit(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			writeError(w, http.StatusNotFound, "Unit layanan tidak ditemukan.")
-			h.logServiceUnitAccess(r, actor, "service_unit.get", "not_found", id)
+			h.logServiceUnitAccess(r, actor, "service_unit.get", "not_found", id, facilityIDString(unitFacilityID))
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "Gagal mengambil data unit layanan.")
-		h.logServiceUnitAccess(r, actor, "service_unit.get", "error", err.Error())
+		h.logServiceUnitAccess(r, actor, "service_unit.get", "error", err.Error(), facilityIDString(unitFacilityID))
 		return
 	}
 
@@ -1738,7 +1741,7 @@ func (h *AdminHandler) GetServiceUnit(w http.ResponseWriter, r *http.Request) {
 		"success": true,
 		"data":    u,
 	})
-	h.logServiceUnitAccess(r, actor, "service_unit.get", "ok", id)
+	h.logServiceUnitAccess(r, actor, "service_unit.get", "ok", id, facilityIDString(unitFacilityID))
 }
 
 // CreateServiceUnit handles POST /api/v1/admin/service-units.
@@ -1747,19 +1750,19 @@ func (h *AdminHandler) CreateServiceUnit(w http.ResponseWriter, r *http.Request)
 	actor := identity.ActorFromContext(r.Context())
 	if h.pool == nil {
 		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
-		h.logServiceUnitAccess(r, actor, "service_unit.created", "error", "nil pool")
+		h.logServiceUnitAccess(r, actor, "service_unit.created", "error", "nil pool", "")
 		return
 	}
 
 	var req CreateServiceUnitRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "Format permintaan tidak valid.")
-		h.logServiceUnitAccess(r, actor, "service_unit.created", "error", "invalid json")
+		h.logServiceUnitAccess(r, actor, "service_unit.created", "error", "invalid json", "")
 		return
 	}
 	if err := validateCreateServiceUnit(req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
-		h.logServiceUnitAccess(r, actor, "service_unit.created", "validation_error", err.Error())
+		h.logServiceUnitAccess(r, actor, "service_unit.created", "validation_error", err.Error(), "")
 		return
 	}
 
@@ -1773,25 +1776,25 @@ func (h *AdminHandler) CreateServiceUnit(w http.ResponseWriter, r *http.Request)
 			detail = "scope resolution failed"
 		}
 		writeError(w, http.StatusNotFound, "Unit layanan tidak ditemukan.")
-		h.logServiceUnitAccess(r, actor, "service_unit.created", "error", detail)
+		h.logServiceUnitAccess(r, actor, "service_unit.created", "error", detail, req.FacilityID)
 		return
 	}
 	facilityID, ferr := uuid.Parse(req.FacilityID)
 	if ferr != nil {
 		writeError(w, http.StatusBadRequest, "Facility ID tidak valid.")
-		h.logServiceUnitAccess(r, actor, "service_unit.created", "error", "invalid facility_id")
+		h.logServiceUnitAccess(r, actor, "service_unit.created", "error", "invalid facility_id", "")
 		return
 	}
 	if !auth.FacilityScopeResultAllows(scope, facilityID) {
 		writeError(w, http.StatusForbidden, "Akses ditolak: facility_id di luar lingkup yang diizinkan.")
-		h.logServiceUnitAccess(r, actor, "service_unit.created", "forbidden", "facility_id outside scope")
+		h.logServiceUnitAccess(r, actor, "service_unit.created", "forbidden", "facility_id outside scope", req.FacilityID)
 		return
 	}
 	// Scope alone is not enough: the mutation permission must be held at the
 	// supplied target facility, not merely at some other facility in scope.
 	if decision := auth.AuthorizeFacilityMutation(actor, scope, "schedule.manage", facilityID); !decision.Allowed {
 		writeError(w, http.StatusForbidden, "Akses ditolak: izin tidak berlaku untuk fasilitas tujuan.")
-		h.logServiceUnitAccess(r, actor, "service_unit.created", "forbidden", decision.Reason)
+		h.logServiceUnitAccess(r, actor, "service_unit.created", "forbidden", decision.Reason, req.FacilityID)
 		return
 	}
 
@@ -1804,7 +1807,7 @@ func (h *AdminHandler) CreateServiceUnit(w http.ResponseWriter, r *http.Request)
 	).Scan(&id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal membuat unit layanan.")
-		h.logServiceUnitAccess(r, actor, "service_unit.created", "error", err.Error())
+		h.logServiceUnitAccess(r, actor, "service_unit.created", "error", err.Error(), req.FacilityID)
 		return
 	}
 
@@ -1812,7 +1815,7 @@ func (h *AdminHandler) CreateServiceUnit(w http.ResponseWriter, r *http.Request)
 		"success": true,
 		"data":    map[string]string{"id": id},
 	})
-	h.logServiceUnitAccess(r, actor, "service_unit.created", "ok", id)
+	h.logServiceUnitAccess(r, actor, "service_unit.created", "ok", id, req.FacilityID)
 }
 
 // UpdateServiceUnit handles PATCH /api/v1/admin/service-units/{id}.
@@ -1821,25 +1824,25 @@ func (h *AdminHandler) UpdateServiceUnit(w http.ResponseWriter, r *http.Request)
 	actor := identity.ActorFromContext(r.Context())
 	if h.pool == nil {
 		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
-		h.logServiceUnitAccess(r, actor, "service_unit.updated", "error", "nil pool")
+		h.logServiceUnitAccess(r, actor, "service_unit.updated", "error", "nil pool", "")
 		return
 	}
 	id := extractServiceUnitID(r.URL.Path)
 	if id == "" {
 		writeError(w, http.StatusBadRequest, "ID unit layanan tidak valid.")
-		h.logServiceUnitAccess(r, actor, "service_unit.updated", "error", "missing id")
+		h.logServiceUnitAccess(r, actor, "service_unit.updated", "error", "missing id", "")
 		return
 	}
 
 	var req UpdateServiceUnitRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "Format permintaan tidak valid.")
-		h.logServiceUnitAccess(r, actor, "service_unit.updated", "error", "invalid json")
+		h.logServiceUnitAccess(r, actor, "service_unit.updated", "error", "invalid json", "")
 		return
 	}
 	if err := validateUpdateServiceUnit(req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
-		h.logServiceUnitAccess(r, actor, "service_unit.updated", "validation_error", err.Error())
+		h.logServiceUnitAccess(r, actor, "service_unit.updated", "validation_error", err.Error(), "")
 		return
 	}
 
@@ -1875,7 +1878,7 @@ func (h *AdminHandler) UpdateServiceUnit(w http.ResponseWriter, r *http.Request)
 
 	if len(setClauses) == 0 {
 		writeError(w, http.StatusBadRequest, "Tidak ada field yang diupdate.")
-		h.logServiceUnitAccess(r, actor, "service_unit.updated", "error", "no fields")
+		h.logServiceUnitAccess(r, actor, "service_unit.updated", "error", "no fields", "")
 		return
 	}
 
@@ -1893,7 +1896,7 @@ func (h *AdminHandler) UpdateServiceUnit(w http.ResponseWriter, r *http.Request)
 			detail = "scope resolution failed"
 		}
 		writeError(w, http.StatusNotFound, "Unit layanan tidak ditemukan.")
-		h.logServiceUnitAccess(r, actor, "service_unit.updated", "error", detail)
+		h.logServiceUnitAccess(r, actor, "service_unit.updated", "error", detail, "")
 		return
 	}
 
@@ -1908,11 +1911,11 @@ func (h *AdminHandler) UpdateServiceUnit(w http.ResponseWriter, r *http.Request)
 		if err != nil {
 			if err == pgx.ErrNoRows {
 				writeError(w, http.StatusNotFound, "Unit layanan tidak ditemukan.")
-				h.logServiceUnitAccess(r, actor, "service_unit.updated", "not_found", id)
+				h.logServiceUnitAccess(r, actor, "service_unit.updated", "not_found", id, "")
 				return
 			}
 			writeError(w, http.StatusInternalServerError, "Gagal mengambil unit layanan.")
-			h.logServiceUnitAccess(r, actor, "service_unit.updated", "error", err.Error())
+			h.logServiceUnitAccess(r, actor, "service_unit.updated", "error", err.Error(), "")
 			return
 		}
 		storedFacilityID = &stored
@@ -1921,8 +1924,18 @@ func (h *AdminHandler) UpdateServiceUnit(w http.ResponseWriter, r *http.Request)
 	if storedFacilityID != nil {
 		if decision := auth.AuthorizeFacilityMutation(actor, scope, "schedule.manage", *storedFacilityID); !decision.Allowed {
 			writeError(w, http.StatusNotFound, "Unit layanan tidak ditemukan.")
-			h.logServiceUnitAccess(r, actor, "service_unit.updated", "not_found", decision.Reason)
+			h.logServiceUnitAccess(r, actor, "service_unit.updated", "not_found", decision.Reason, facilityIDString(storedFacilityID))
 			return
+		}
+	}
+	// Best-effort stored-facility resolve for unrestricted actors, so the
+	// audit events below still carry a facility. Audit-only: the
+	// authorization path above is unchanged (unrestricted actors are never
+	// checked against a stored facility).
+	if scope.Unrestricted && storedFacilityID == nil {
+		var stored uuid.UUID
+		if err := h.pool.QueryRow(ctx, `SELECT facility_id FROM service_units WHERE id = $1`, id).Scan(&stored); err == nil {
+			storedFacilityID = &stored
 		}
 	}
 
@@ -1930,19 +1943,19 @@ func (h *AdminHandler) UpdateServiceUnit(w http.ResponseWriter, r *http.Request)
 		facilityID, ferr := uuid.Parse(*req.FacilityID)
 		if ferr != nil {
 			writeError(w, http.StatusBadRequest, "Facility ID tidak valid.")
-			h.logServiceUnitAccess(r, actor, "service_unit.updated", "error", "invalid facility_id")
+			h.logServiceUnitAccess(r, actor, "service_unit.updated", "error", "invalid facility_id", facilityIDString(storedFacilityID))
 			return
 		}
 		if !auth.FacilityScopeResultAllows(scope, facilityID) {
 			writeError(w, http.StatusNotFound, "Unit layanan tidak ditemukan.")
-			h.logServiceUnitAccess(r, actor, "service_unit.updated", "not_found", id)
+			h.logServiceUnitAccess(r, actor, "service_unit.updated", "not_found", id, facilityIDString(storedFacilityID))
 			return
 		}
 		// A supplied facility_id is a re-parenting target, so it needs the
 		// mutation permission in its own right, not merely facility scope.
 		if decision := auth.AuthorizeFacilityMutation(actor, scope, "schedule.manage", facilityID); !decision.Allowed {
 			writeError(w, http.StatusNotFound, "Unit layanan tidak ditemukan.")
-			h.logServiceUnitAccess(r, actor, "service_unit.updated", "not_found", decision.Reason)
+			h.logServiceUnitAccess(r, actor, "service_unit.updated", "not_found", decision.Reason, facilityIDString(storedFacilityID))
 			return
 		}
 	}
@@ -1955,12 +1968,12 @@ func (h *AdminHandler) UpdateServiceUnit(w http.ResponseWriter, r *http.Request)
 	res, err := h.pool.Exec(ctx, query, args...)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal mengupdate unit layanan.")
-		h.logServiceUnitAccess(r, actor, "service_unit.updated", "error", err.Error())
+		h.logServiceUnitAccess(r, actor, "service_unit.updated", "error", err.Error(), facilityIDString(storedFacilityID))
 		return
 	}
 	if res.RowsAffected() == 0 {
 		writeError(w, http.StatusNotFound, "Unit layanan tidak ditemukan.")
-		h.logServiceUnitAccess(r, actor, "service_unit.updated", "not_found", id)
+		h.logServiceUnitAccess(r, actor, "service_unit.updated", "not_found", id, facilityIDString(storedFacilityID))
 		return
 	}
 
@@ -1968,7 +1981,14 @@ func (h *AdminHandler) UpdateServiceUnit(w http.ResponseWriter, r *http.Request)
 		"success": true,
 		"data":    map[string]string{"id": id},
 	})
-	h.logServiceUnitAccess(r, actor, "service_unit.updated", "ok", id)
+	// The audit event names the facility the row now belongs to: the
+	// re-parenting target when facility_id was supplied, otherwise the
+	// stored facility.
+	okFacilityID := facilityIDString(storedFacilityID)
+	if req.FacilityID != nil {
+		okFacilityID = *req.FacilityID
+	}
+	h.logServiceUnitAccess(r, actor, "service_unit.updated", "ok", id, okFacilityID)
 }
 
 // ServiceUnitsRouter dispatches service unit admin requests by method and path suffix.
@@ -2006,13 +2026,14 @@ func extractServiceUnitID(path string) string {
 }
 
 // logServiceUnitAccess records an audit event for service unit admin endpoint access.
-func (h *AdminHandler) logServiceUnitAccess(r *http.Request, actor identity.Actor, action, status, detail string) {
+func (h *AdminHandler) logServiceUnitAccess(r *http.Request, actor identity.Actor, action, status, detail, facilityID string) {
 	if h.audit == nil {
 		return
 	}
 	h.audit.LogEvent(r.Context(), audit.Event{
 		Action:       action,
 		ResourceType: "service_unit",
+		FacilityID:   facilityID,
 		ActorType:    string(actor.Type),
 		ActorUserID:  actor.AuditUserID(),
 		RequestID:    identity.RequestIDFromContext(r.Context()),
@@ -2107,7 +2128,7 @@ func (h *AdminHandler) ListSchedules(w http.ResponseWriter, r *http.Request) {
 	actor := identity.ActorFromContext(r.Context())
 	if h.pool == nil {
 		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
-		h.logScheduleAccess(r, actor, "schedule.list", "error", "nil pool")
+		h.logScheduleAccess(r, actor, "schedule.list", "error", "nil pool", "")
 		return
 	}
 
@@ -2126,7 +2147,7 @@ func (h *AdminHandler) ListSchedules(w http.ResponseWriter, r *http.Request) {
 			"success": true,
 			"data":    []scheduleResponse{},
 		})
-		h.logScheduleAccess(r, actor, "schedule.list", status, detail)
+		h.logScheduleAccess(r, actor, "schedule.list", status, detail, "")
 		return
 	}
 
@@ -2175,7 +2196,7 @@ func (h *AdminHandler) ListSchedules(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.pool.Query(ctx, query, args...)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal mengambil data jadwal.")
-		h.logScheduleAccess(r, actor, "schedule.list", "error", err.Error())
+		h.logScheduleAccess(r, actor, "schedule.list", "error", err.Error(), "")
 		return
 	}
 	defer rows.Close()
@@ -2187,7 +2208,7 @@ func (h *AdminHandler) ListSchedules(w http.ResponseWriter, r *http.Request) {
 			&s.ScheduleDate, &s.StartTime, &s.EndTime, &s.SlotMinutes,
 			&s.CapacityPerSlot, &s.IsActive, &s.CreatedAt, &s.UpdatedAt); err != nil {
 			writeError(w, http.StatusInternalServerError, "Gagal membaca data jadwal.")
-			h.logScheduleAccess(r, actor, "schedule.list", "error", err.Error())
+			h.logScheduleAccess(r, actor, "schedule.list", "error", err.Error(), "")
 			return
 		}
 		results = append(results, s)
@@ -2197,7 +2218,7 @@ func (h *AdminHandler) ListSchedules(w http.ResponseWriter, r *http.Request) {
 		"success": true,
 		"data":    results,
 	})
-	h.logScheduleAccess(r, actor, "schedule.list", "ok", fmt.Sprintf("count=%d", len(results)))
+	h.logScheduleAccess(r, actor, "schedule.list", "ok", fmt.Sprintf("count=%d", len(results)), "")
 }
 
 // GetSchedule handles GET /api/v1/admin/schedules/{id}.
@@ -2209,13 +2230,13 @@ func (h *AdminHandler) GetSchedule(w http.ResponseWriter, r *http.Request) {
 	actor := identity.ActorFromContext(r.Context())
 	if h.pool == nil {
 		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
-		h.logScheduleAccess(r, actor, "schedule.get", "error", "nil pool")
+		h.logScheduleAccess(r, actor, "schedule.get", "error", "nil pool", "")
 		return
 	}
 	id := extractScheduleID(r.URL.Path)
 	if id == "" {
 		writeError(w, http.StatusBadRequest, "ID jadwal tidak valid.")
-		h.logScheduleAccess(r, actor, "schedule.get", "error", "missing id")
+		h.logScheduleAccess(r, actor, "schedule.get", "error", "missing id", "")
 		return
 	}
 
@@ -2224,14 +2245,14 @@ func (h *AdminHandler) GetSchedule(w http.ResponseWriter, r *http.Request) {
 
 	if _, err := uuid.Parse(id); err != nil {
 		writeError(w, http.StatusNotFound, "Jadwal tidak ditemukan.")
-		h.logScheduleAccess(r, actor, "schedule.get", "not_found", "invalid id")
+		h.logScheduleAccess(r, actor, "schedule.get", "not_found", "invalid id", "")
 		return
 	}
 
 	liveActor, scope, _, authorized := h.beginFacilityRead(r, actor, "schedule.read")
 	if !authorized {
 		writeError(w, http.StatusNotFound, "Jadwal tidak ditemukan.")
-		h.logScheduleAccess(r, actor, "schedule.get", "not_found", "no schedule.read facility authorized")
+		h.logScheduleAccess(r, actor, "schedule.get", "not_found", "no schedule.read facility authorized", "")
 		return
 	}
 
@@ -2240,17 +2261,17 @@ func (h *AdminHandler) GetSchedule(w http.ResponseWriter, r *http.Request) {
 		`SELECT facility_id FROM practitioner_schedules WHERE id = $1`, id).Scan(&scheduleFacilityID); err != nil {
 		if err == pgx.ErrNoRows {
 			writeError(w, http.StatusNotFound, "Jadwal tidak ditemukan.")
-			h.logScheduleAccess(r, actor, "schedule.get", "not_found", id)
+			h.logScheduleAccess(r, actor, "schedule.get", "not_found", id, "")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "Gagal mengambil data jadwal.")
-		h.logScheduleAccess(r, actor, "schedule.get", "error", err.Error())
+		h.logScheduleAccess(r, actor, "schedule.get", "error", err.Error(), "")
 		return
 	}
 
 	if decision := auth.AuthorizeFacilityRead(liveActor, scope, "schedule.read", scheduleFacilityID); !decision.Allowed {
 		writeError(w, http.StatusNotFound, "Jadwal tidak ditemukan.")
-		h.logScheduleAccess(r, actor, "schedule.get", "forbidden", decision.Reason)
+		h.logScheduleAccess(r, actor, "schedule.get", "forbidden", decision.Reason, facilityIDString(scheduleFacilityID))
 		return
 	}
 
@@ -2271,11 +2292,11 @@ func (h *AdminHandler) GetSchedule(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			writeError(w, http.StatusNotFound, "Jadwal tidak ditemukan.")
-			h.logScheduleAccess(r, actor, "schedule.get", "not_found", id)
+			h.logScheduleAccess(r, actor, "schedule.get", "not_found", id, facilityIDString(scheduleFacilityID))
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "Gagal mengambil data jadwal.")
-		h.logScheduleAccess(r, actor, "schedule.get", "error", err.Error())
+		h.logScheduleAccess(r, actor, "schedule.get", "error", err.Error(), facilityIDString(scheduleFacilityID))
 		return
 	}
 
@@ -2283,7 +2304,7 @@ func (h *AdminHandler) GetSchedule(w http.ResponseWriter, r *http.Request) {
 		"success": true,
 		"data":    s,
 	})
-	h.logScheduleAccess(r, actor, "schedule.get", "ok", id)
+	h.logScheduleAccess(r, actor, "schedule.get", "ok", id, facilityIDString(scheduleFacilityID))
 }
 
 // CreateSchedule handles POST /api/v1/admin/schedules.
@@ -2292,19 +2313,19 @@ func (h *AdminHandler) CreateSchedule(w http.ResponseWriter, r *http.Request) {
 	actor := identity.ActorFromContext(r.Context())
 	if h.pool == nil {
 		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
-		h.logScheduleAccess(r, actor, "schedule.created", "error", "nil pool")
+		h.logScheduleAccess(r, actor, "schedule.created", "error", "nil pool", "")
 		return
 	}
 
 	var req CreateScheduleRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "Format permintaan tidak valid.")
-		h.logScheduleAccess(r, actor, "schedule.created", "error", "invalid json")
+		h.logScheduleAccess(r, actor, "schedule.created", "error", "invalid json", "")
 		return
 	}
 	if err := validateCreateSchedule(req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
-		h.logScheduleAccess(r, actor, "schedule.created", "validation_error", err.Error())
+		h.logScheduleAccess(r, actor, "schedule.created", "validation_error", err.Error(), "")
 		return
 	}
 
@@ -2318,25 +2339,25 @@ func (h *AdminHandler) CreateSchedule(w http.ResponseWriter, r *http.Request) {
 			detail = "scope resolution failed"
 		}
 		writeError(w, http.StatusNotFound, "Jadwal tidak ditemukan.")
-		h.logScheduleAccess(r, actor, "schedule.created", "error", detail)
+		h.logScheduleAccess(r, actor, "schedule.created", "error", detail, req.FacilityID)
 		return
 	}
 	facilityID, ferr := uuid.Parse(req.FacilityID)
 	if ferr != nil {
 		writeError(w, http.StatusBadRequest, "Facility ID tidak valid.")
-		h.logScheduleAccess(r, actor, "schedule.created", "error", "invalid facility_id")
+		h.logScheduleAccess(r, actor, "schedule.created", "error", "invalid facility_id", "")
 		return
 	}
 	if !auth.FacilityScopeResultAllows(scope, facilityID) {
 		writeError(w, http.StatusForbidden, "Akses ditolak: facility_id di luar lingkup yang diizinkan.")
-		h.logScheduleAccess(r, actor, "schedule.created", "forbidden", "facility_id outside scope")
+		h.logScheduleAccess(r, actor, "schedule.created", "forbidden", "facility_id outside scope", req.FacilityID)
 		return
 	}
 	// Scope alone is not enough: the mutation permission must be held at the
 	// supplied target facility, not merely at some other facility in scope.
 	if decision := auth.AuthorizeFacilityMutation(actor, scope, "schedule.manage", facilityID); !decision.Allowed {
 		writeError(w, http.StatusForbidden, "Akses ditolak: izin tidak berlaku untuk fasilitas tujuan.")
-		h.logScheduleAccess(r, actor, "schedule.created", "forbidden", decision.Reason)
+		h.logScheduleAccess(r, actor, "schedule.created", "forbidden", decision.Reason, req.FacilityID)
 		return
 	}
 	// P-12: a linked practitioner must exist, be active, and belong to
@@ -2347,11 +2368,11 @@ func (h *AdminHandler) CreateSchedule(w http.ResponseWriter, r *http.Request) {
 		if err := h.validatePractitionerForFacility(ctx, req.PractitionerID, facilityID); err != nil {
 			if errors.Is(err, errPractitionerNotLinked) {
 				writeError(w, http.StatusBadRequest, err.Error())
-				h.logScheduleAccess(r, actor, "schedule.created", "validation_error", err.Error())
+				h.logScheduleAccess(r, actor, "schedule.created", "validation_error", err.Error(), req.FacilityID)
 				return
 			}
 			writeError(w, http.StatusInternalServerError, "Gagal membuat jadwal.")
-			h.logScheduleAccess(r, actor, "schedule.created", "error", err.Error())
+			h.logScheduleAccess(r, actor, "schedule.created", "error", err.Error(), req.FacilityID)
 			return
 		}
 	}
@@ -2367,7 +2388,7 @@ func (h *AdminHandler) CreateSchedule(w http.ResponseWriter, r *http.Request) {
 	).Scan(&id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal membuat jadwal.")
-		h.logScheduleAccess(r, actor, "schedule.created", "error", err.Error())
+		h.logScheduleAccess(r, actor, "schedule.created", "error", err.Error(), req.FacilityID)
 		return
 	}
 
@@ -2381,7 +2402,7 @@ func (h *AdminHandler) CreateSchedule(w http.ResponseWriter, r *http.Request) {
 	if req.PractitionerID != "" {
 		detail = id + " practitioner_id=" + req.PractitionerID
 	}
-	h.logScheduleAccess(r, actor, "schedule.created", "ok", detail)
+	h.logScheduleAccess(r, actor, "schedule.created", "ok", detail, req.FacilityID)
 }
 
 // UpdateSchedule handles PATCH /api/v1/admin/schedules/{id}.
@@ -2390,25 +2411,25 @@ func (h *AdminHandler) UpdateSchedule(w http.ResponseWriter, r *http.Request) {
 	actor := identity.ActorFromContext(r.Context())
 	if h.pool == nil {
 		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
-		h.logScheduleAccess(r, actor, "schedule.updated", "error", "nil pool")
+		h.logScheduleAccess(r, actor, "schedule.updated", "error", "nil pool", "")
 		return
 	}
 	id := extractScheduleID(r.URL.Path)
 	if id == "" {
 		writeError(w, http.StatusBadRequest, "ID jadwal tidak valid.")
-		h.logScheduleAccess(r, actor, "schedule.updated", "error", "missing id")
+		h.logScheduleAccess(r, actor, "schedule.updated", "error", "missing id", "")
 		return
 	}
 
 	var req UpdateScheduleRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "Format permintaan tidak valid.")
-		h.logScheduleAccess(r, actor, "schedule.updated", "error", "invalid json")
+		h.logScheduleAccess(r, actor, "schedule.updated", "error", "invalid json", "")
 		return
 	}
 	if err := validateUpdateSchedule(req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
-		h.logScheduleAccess(r, actor, "schedule.updated", "validation_error", err.Error())
+		h.logScheduleAccess(r, actor, "schedule.updated", "validation_error", err.Error(), "")
 		return
 	}
 
@@ -2468,7 +2489,7 @@ func (h *AdminHandler) UpdateSchedule(w http.ResponseWriter, r *http.Request) {
 
 	if len(setClauses) == 0 {
 		writeError(w, http.StatusBadRequest, "Tidak ada field yang diupdate.")
-		h.logScheduleAccess(r, actor, "schedule.updated", "error", "no fields")
+		h.logScheduleAccess(r, actor, "schedule.updated", "error", "no fields", "")
 		return
 	}
 
@@ -2486,7 +2507,7 @@ func (h *AdminHandler) UpdateSchedule(w http.ResponseWriter, r *http.Request) {
 			detail = "scope resolution failed"
 		}
 		writeError(w, http.StatusNotFound, "Jadwal tidak ditemukan.")
-		h.logScheduleAccess(r, actor, "schedule.updated", "error", detail)
+		h.logScheduleAccess(r, actor, "schedule.updated", "error", detail, "")
 		return
 	}
 
@@ -2501,11 +2522,11 @@ func (h *AdminHandler) UpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			if err == pgx.ErrNoRows {
 				writeError(w, http.StatusNotFound, "Jadwal tidak ditemukan.")
-				h.logScheduleAccess(r, actor, "schedule.updated", "not_found", id)
+				h.logScheduleAccess(r, actor, "schedule.updated", "not_found", id, "")
 				return
 			}
 			writeError(w, http.StatusInternalServerError, "Gagal mengambil jadwal.")
-			h.logScheduleAccess(r, actor, "schedule.updated", "error", err.Error())
+			h.logScheduleAccess(r, actor, "schedule.updated", "error", err.Error(), "")
 			return
 		}
 		storedFacilityID = &stored
@@ -2514,8 +2535,18 @@ func (h *AdminHandler) UpdateSchedule(w http.ResponseWriter, r *http.Request) {
 	if storedFacilityID != nil {
 		if decision := auth.AuthorizeFacilityMutation(actor, scope, "schedule.manage", *storedFacilityID); !decision.Allowed {
 			writeError(w, http.StatusNotFound, "Jadwal tidak ditemukan.")
-			h.logScheduleAccess(r, actor, "schedule.updated", "not_found", decision.Reason)
+			h.logScheduleAccess(r, actor, "schedule.updated", "not_found", decision.Reason, facilityIDString(storedFacilityID))
 			return
+		}
+	}
+	// Best-effort stored-facility resolve for unrestricted actors, so the
+	// audit events below still carry a facility. Audit-only: the
+	// authorization path above is unchanged (unrestricted actors are never
+	// checked against a stored facility).
+	if scope.Unrestricted && storedFacilityID == nil {
+		var stored uuid.UUID
+		if err := h.pool.QueryRow(ctx, `SELECT facility_id FROM practitioner_schedules WHERE id = $1`, id).Scan(&stored); err == nil {
+			storedFacilityID = &stored
 		}
 	}
 
@@ -2523,19 +2554,19 @@ func (h *AdminHandler) UpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		facilityID, ferr := uuid.Parse(*req.FacilityID)
 		if ferr != nil {
 			writeError(w, http.StatusBadRequest, "Facility ID tidak valid.")
-			h.logScheduleAccess(r, actor, "schedule.updated", "error", "invalid facility_id")
+			h.logScheduleAccess(r, actor, "schedule.updated", "error", "invalid facility_id", facilityIDString(storedFacilityID))
 			return
 		}
 		if !auth.FacilityScopeResultAllows(scope, facilityID) {
 			writeError(w, http.StatusNotFound, "Jadwal tidak ditemukan.")
-			h.logScheduleAccess(r, actor, "schedule.updated", "not_found", id)
+			h.logScheduleAccess(r, actor, "schedule.updated", "not_found", id, facilityIDString(storedFacilityID))
 			return
 		}
 		// A supplied facility_id is a re-parenting target, so it needs the
 		// mutation permission in its own right, not merely facility scope.
 		if decision := auth.AuthorizeFacilityMutation(actor, scope, "schedule.manage", facilityID); !decision.Allowed {
 			writeError(w, http.StatusNotFound, "Jadwal tidak ditemukan.")
-			h.logScheduleAccess(r, actor, "schedule.updated", "not_found", decision.Reason)
+			h.logScheduleAccess(r, actor, "schedule.updated", "not_found", decision.Reason, facilityIDString(storedFacilityID))
 			return
 		}
 	}
@@ -2559,11 +2590,11 @@ func (h *AdminHandler) UpdateSchedule(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				if err == pgx.ErrNoRows {
 					writeError(w, http.StatusNotFound, "Jadwal tidak ditemukan.")
-					h.logScheduleAccess(r, actor, "schedule.updated", "not_found", id)
+					h.logScheduleAccess(r, actor, "schedule.updated", "not_found", id, facilityIDString(storedFacilityID))
 					return
 				}
 				writeError(w, http.StatusInternalServerError, "Gagal mengambil jadwal.")
-				h.logScheduleAccess(r, actor, "schedule.updated", "error", err.Error())
+				h.logScheduleAccess(r, actor, "schedule.updated", "error", err.Error(), facilityIDString(storedFacilityID))
 				return
 			}
 			effectiveFacilityID = stored
@@ -2571,11 +2602,11 @@ func (h *AdminHandler) UpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		if err := h.validatePractitionerForFacility(ctx, *req.PractitionerID, effectiveFacilityID); err != nil {
 			if errors.Is(err, errPractitionerNotLinked) {
 				writeError(w, http.StatusBadRequest, err.Error())
-				h.logScheduleAccess(r, actor, "schedule.updated", "validation_error", err.Error())
+				h.logScheduleAccess(r, actor, "schedule.updated", "validation_error", err.Error(), facilityIDString(&effectiveFacilityID))
 				return
 			}
 			writeError(w, http.StatusInternalServerError, "Gagal mengupdate jadwal.")
-			h.logScheduleAccess(r, actor, "schedule.updated", "error", err.Error())
+			h.logScheduleAccess(r, actor, "schedule.updated", "error", err.Error(), facilityIDString(&effectiveFacilityID))
 			return
 		}
 	}
@@ -2588,12 +2619,12 @@ func (h *AdminHandler) UpdateSchedule(w http.ResponseWriter, r *http.Request) {
 	res, err := h.pool.Exec(ctx, query, args...)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal mengupdate jadwal.")
-		h.logScheduleAccess(r, actor, "schedule.updated", "error", err.Error())
+		h.logScheduleAccess(r, actor, "schedule.updated", "error", err.Error(), facilityIDString(storedFacilityID))
 		return
 	}
 	if res.RowsAffected() == 0 {
 		writeError(w, http.StatusNotFound, "Jadwal tidak ditemukan.")
-		h.logScheduleAccess(r, actor, "schedule.updated", "not_found", id)
+		h.logScheduleAccess(r, actor, "schedule.updated", "not_found", id, facilityIDString(storedFacilityID))
 		return
 	}
 
@@ -2611,7 +2642,14 @@ func (h *AdminHandler) UpdateSchedule(w http.ResponseWriter, r *http.Request) {
 			detail = id + " practitioner_id=" + *req.PractitionerID
 		}
 	}
-	h.logScheduleAccess(r, actor, "schedule.updated", "ok", detail)
+	// The audit event names the facility the row now belongs to: the
+	// re-parenting target when facility_id was supplied, otherwise the
+	// stored facility.
+	okFacilityID := facilityIDString(storedFacilityID)
+	if req.FacilityID != nil {
+		okFacilityID = *req.FacilityID
+	}
+	h.logScheduleAccess(r, actor, "schedule.updated", "ok", detail, okFacilityID)
 }
 
 // SchedulesRouter dispatches practitioner schedule admin requests by method and path suffix.
@@ -2656,13 +2694,14 @@ func extractScheduleID(path string) string {
 }
 
 // logScheduleAccess records an audit event for schedule admin endpoint access.
-func (h *AdminHandler) logScheduleAccess(r *http.Request, actor identity.Actor, action, status, detail string) {
+func (h *AdminHandler) logScheduleAccess(r *http.Request, actor identity.Actor, action, status, detail, facilityID string) {
 	if h.audit == nil {
 		return
 	}
 	h.audit.LogEvent(r.Context(), audit.Event{
 		Action:       action,
 		ResourceType: "schedule",
+		FacilityID:   facilityID,
 		ActorType:    string(actor.Type),
 		ActorUserID:  actor.AuditUserID(),
 		RequestID:    identity.RequestIDFromContext(r.Context()),
@@ -2887,7 +2926,7 @@ func (h *AdminHandler) ListAppointments(w http.ResponseWriter, r *http.Request) 
 	actor := identity.ActorFromContext(r.Context())
 	if h.pool == nil {
 		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
-		h.logAppointmentAccess(r, actor, "appointment.list", "error", "nil pool")
+		h.logAppointmentAccess(r, actor, "appointment.list", "error", "nil pool", "")
 		return
 	}
 
@@ -2906,7 +2945,7 @@ func (h *AdminHandler) ListAppointments(w http.ResponseWriter, r *http.Request) 
 			"success": true,
 			"data":    []appointmentResponse{},
 		})
-		h.logAppointmentAccess(r, actor, "appointment.list", status, detail)
+		h.logAppointmentAccess(r, actor, "appointment.list", status, detail, "")
 		return
 	}
 
@@ -2931,7 +2970,7 @@ func (h *AdminHandler) ListAppointments(w http.ResponseWriter, r *http.Request) 
 	rows, err := h.pool.Query(ctx, query, args...)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal mengambil data janji temu.")
-		h.logAppointmentAccess(r, actor, "appointment.list", "error", err.Error())
+		h.logAppointmentAccess(r, actor, "appointment.list", "error", err.Error(), "")
 		return
 	}
 	defer rows.Close()
@@ -2943,7 +2982,7 @@ func (h *AdminHandler) ListAppointments(w http.ResponseWriter, r *http.Request) 
 			&a.PractitionerScheduleID, &a.AppointmentTime, &a.Status, &a.PatientDisplayName,
 			&a.CheckinCode, &a.QueueTicketID, &a.CreatedAt, &a.UpdatedAt); err != nil {
 			writeError(w, http.StatusInternalServerError, "Gagal membaca data janji temu.")
-			h.logAppointmentAccess(r, actor, "appointment.list", "error", err.Error())
+			h.logAppointmentAccess(r, actor, "appointment.list", "error", err.Error(), "")
 			return
 		}
 		results = append(results, a)
@@ -2953,7 +2992,7 @@ func (h *AdminHandler) ListAppointments(w http.ResponseWriter, r *http.Request) 
 		"success": true,
 		"data":    results,
 	})
-	h.logAppointmentAccess(r, actor, "appointment.list", "ok", fmt.Sprintf("count=%d", len(results)))
+	h.logAppointmentAccess(r, actor, "appointment.list", "ok", fmt.Sprintf("count=%d", len(results)), "")
 }
 
 // UpdateAppointmentStatus handles PATCH /api/v1/admin/appointments/{id}/status.
@@ -2962,26 +3001,26 @@ func (h *AdminHandler) UpdateAppointmentStatus(w http.ResponseWriter, r *http.Re
 	actor := identity.ActorFromContext(r.Context())
 	if h.pool == nil {
 		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
-		h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "nil pool")
+		h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "nil pool", "")
 		return
 	}
 	id := extractAppointmentID(r.URL.Path)
 	if id == "" {
 		writeError(w, http.StatusBadRequest, "ID janji temu tidak valid.")
-		h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "missing id")
+		h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "missing id", "")
 		return
 	}
 
 	var req UpdateAppointmentStatusRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "Format permintaan tidak valid.")
-		h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "invalid json")
+		h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "invalid json", "")
 		return
 	}
 	status := strings.TrimSpace(req.Status)
 	if status == "" {
 		writeError(w, http.StatusBadRequest, "Status wajib diisi.")
-		h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "empty status")
+		h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "empty status", "")
 		return
 	}
 	var validStatuses = map[string]bool{
@@ -2990,7 +3029,7 @@ func (h *AdminHandler) UpdateAppointmentStatus(w http.ResponseWriter, r *http.Re
 	}
 	if !validStatuses[status] {
 		writeError(w, http.StatusBadRequest, "Status janji temu tidak valid.")
-		h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "invalid status")
+		h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "invalid status", "")
 		return
 	}
 
@@ -3004,7 +3043,7 @@ func (h *AdminHandler) UpdateAppointmentStatus(w http.ResponseWriter, r *http.Re
 			detail = "scope resolution failed"
 		}
 		writeError(w, http.StatusNotFound, "Janji temu tidak ditemukan.")
-		h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", detail)
+		h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", detail, "")
 		return
 	}
 
@@ -3019,16 +3058,16 @@ func (h *AdminHandler) UpdateAppointmentStatus(w http.ResponseWriter, r *http.Re
 		if err != nil {
 			if err == pgx.ErrNoRows {
 				writeError(w, http.StatusNotFound, "Janji temu tidak ditemukan.")
-				h.logAppointmentAccess(r, actor, "appointment.status_updated", "not_found", id)
+				h.logAppointmentAccess(r, actor, "appointment.status_updated", "not_found", id, "")
 				return
 			}
 			writeError(w, http.StatusInternalServerError, "Gagal mengambil janji temu.")
-			h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", err.Error())
+			h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", err.Error(), "")
 			return
 		}
 		if decision := auth.AuthorizeFacilityMutation(actor, scope, "appointment.manage", appointmentFacility); !decision.Allowed {
 			writeError(w, http.StatusNotFound, "Janji temu tidak ditemukan.")
-			h.logAppointmentAccess(r, actor, "appointment.status_updated", "not_found", decision.Reason)
+			h.logAppointmentAccess(r, actor, "appointment.status_updated", "not_found", decision.Reason, facilityIDString(&appointmentFacility))
 			return
 		}
 	}
@@ -3044,16 +3083,16 @@ func (h *AdminHandler) UpdateAppointmentStatus(w http.ResponseWriter, r *http.Re
 	if err := h.pool.QueryRow(ctx, selectQuery, selectArgs...).Scan(&current, &apptFacility, &patientName, &patientPhone); err != nil {
 		if err == pgx.ErrNoRows {
 			writeError(w, http.StatusNotFound, "Janji temu tidak ditemukan.")
-			h.logAppointmentAccess(r, actor, "appointment.status_updated", "not_found", id)
+			h.logAppointmentAccess(r, actor, "appointment.status_updated", "not_found", id, "")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "Gagal membaca status janji temu.")
-		h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", err.Error())
+		h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", err.Error(), "")
 		return
 	}
 	if !isValidAppointmentTransition(current, status) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("Transisi status '%s' → '%s' tidak diizinkan.", current, status))
-		h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", fmt.Sprintf("invalid transition %s->%s", current, status))
+		h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", fmt.Sprintf("invalid transition %s->%s", current, status), apptFacility)
 		return
 	}
 
@@ -3084,7 +3123,7 @@ func (h *AdminHandler) UpdateAppointmentStatus(w http.ResponseWriter, r *http.Re
 	res, err := h.pool.Exec(ctx, updateQuery, updateArgs...)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal mengupdate status janji temu.")
-		h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", err.Error())
+		h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", err.Error(), apptFacility)
 		return
 	}
 	if res.RowsAffected() == 0 {
@@ -3093,7 +3132,7 @@ func (h *AdminHandler) UpdateAppointmentStatus(w http.ResponseWriter, r *http.Re
 		// moved the status out from under this one. A conflict, not a not-found:
 		// "tidak ditemukan" would tell the operator the appointment vanished.
 		writeError(w, http.StatusConflict, "Janji temu sudah diproses oleh permintaan lain.")
-		h.logAppointmentAccess(r, actor, "appointment.status_updated", "conflict", id)
+		h.logAppointmentAccess(r, actor, "appointment.status_updated", "conflict", id, apptFacility)
 		return
 	}
 
@@ -3114,7 +3153,7 @@ func (h *AdminHandler) UpdateAppointmentStatus(w http.ResponseWriter, r *http.Re
 					"appointment_id", id, "err", rbErr.Error())
 			}
 			writeError(w, http.StatusInternalServerError, "Layanan antrean tidak tersedia.")
-			h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "queue service nil")
+			h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "queue service nil", apptFacility)
 			return
 		}
 
@@ -3142,7 +3181,7 @@ func (h *AdminHandler) UpdateAppointmentStatus(w http.ResponseWriter, r *http.Re
 				slog.Warn("admin rollback guard: appointment no longer in checked_in state",
 					"appointment_id", id)
 				writeError(w, http.StatusConflict, "Janji temu sudah diproses oleh permintaan lain.")
-				h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "rollback guard conflict")
+				h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "rollback guard conflict", apptFacility)
 				return
 			}
 
@@ -3155,7 +3194,7 @@ func (h *AdminHandler) UpdateAppointmentStatus(w http.ResponseWriter, r *http.Re
 			// without the flag is never answered with a generic 500.)
 			if errors.Is(genErr, service.ErrFacilityInactive) {
 				writeError(w, http.StatusConflict, "Fasilitas tidak aktif. Nomor antrean tidak dapat dibuat untuk fasilitas ini.")
-				h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "facility inactive")
+				h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "facility inactive", apptFacility)
 				return
 			}
 
@@ -3173,14 +3212,14 @@ func (h *AdminHandler) UpdateAppointmentStatus(w http.ResponseWriter, r *http.Re
 					slog.Error("admin fallback re-acquire failed",
 						"appointment_id", id, "err", acqErr.Error())
 					writeError(w, http.StatusInternalServerError, "Gagal memperbarui status check-in.")
-					h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "fallback re-acquire failed")
+					h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "fallback re-acquire failed", apptFacility)
 					return
 				}
 				if ct.RowsAffected() == 0 {
 					slog.Warn("admin fallback guard: appointment no longer in scheduled state",
 						"appointment_id", id)
 					writeError(w, http.StatusConflict, "Janji temu sudah diproses oleh permintaan lain.")
-					h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "fallback guard conflict")
+					h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "fallback guard conflict", apptFacility)
 					return
 				}
 
@@ -3199,7 +3238,7 @@ func (h *AdminHandler) UpdateAppointmentStatus(w http.ResponseWriter, r *http.Re
 							"appointment_id", id, "err", rbErr.Error())
 					}
 					writeError(w, http.StatusInternalServerError, "Gagal mengambil nomor antrean.")
-					h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "fallback generate failed")
+					h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "fallback generate failed", apptFacility)
 					return
 				}
 
@@ -3214,12 +3253,12 @@ func (h *AdminHandler) UpdateAppointmentStatus(w http.ResponseWriter, r *http.Re
 							"appointment_id", id, "err", rbErr.Error())
 					}
 					writeError(w, http.StatusInternalServerError, "Gagal membuat tiket antrean.")
-					h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "fallback insert failed")
+					h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "fallback insert failed", apptFacility)
 					return
 				}
 			} else {
 				writeError(w, http.StatusInternalServerError, "Gagal mengambil nomor antrean.")
-				h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "queue generate failed")
+				h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "queue generate failed", apptFacility)
 				return
 			}
 		}
@@ -3236,7 +3275,7 @@ func (h *AdminHandler) UpdateAppointmentStatus(w http.ResponseWriter, r *http.Re
 					"appointment_id", id, "err", rbErr.Error())
 			}
 			writeError(w, http.StatusServiceUnavailable, "Layanan antrean tidak sinkron. Coba lagi sebentar lagi.")
-			h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "ticket not visible")
+			h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "ticket not visible", apptFacility)
 			return
 		}
 
@@ -3255,14 +3294,14 @@ func (h *AdminHandler) UpdateAppointmentStatus(w http.ResponseWriter, r *http.Re
 					"appointment_id", id, "err", rbErr.Error())
 			}
 			writeError(w, http.StatusInternalServerError, "Gagal menyelesaikan check-in.")
-			h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "ticket attach failed")
+			h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "ticket attach failed", apptFacility)
 			return
 		}
 		if ct.RowsAffected() == 0 {
 			slog.Warn("admin check-in attach guard: appointment already has a queue ticket",
 				"appointment_id", id)
 			writeError(w, http.StatusConflict, "Janji temu sudah diproses oleh permintaan lain.")
-			h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "attach guard conflict")
+			h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "attach guard conflict", apptFacility)
 			return
 		}
 
@@ -3283,7 +3322,7 @@ func (h *AdminHandler) UpdateAppointmentStatus(w http.ResponseWriter, r *http.Re
 		"success": true,
 		"data":    data,
 	})
-	h.logAppointmentAccess(r, actor, "appointment.status_updated", "ok", fmt.Sprintf("%s->%s", current, status))
+	h.logAppointmentAccess(r, actor, "appointment.status_updated", "ok", fmt.Sprintf("%s->%s", current, status), apptFacility)
 }
 
 // rollbackAdminCheckIn releases an appointment the admin transition claimed but
@@ -3384,13 +3423,14 @@ func extractAppointmentID(path string) string {
 }
 
 // logAppointmentAccess records an audit event for appointment admin endpoint access.
-func (h *AdminHandler) logAppointmentAccess(r *http.Request, actor identity.Actor, action, status, detail string) {
+func (h *AdminHandler) logAppointmentAccess(r *http.Request, actor identity.Actor, action, status, detail, facilityID string) {
 	if h.audit == nil {
 		return
 	}
 	h.audit.LogEvent(r.Context(), audit.Event{
 		Action:       action,
 		ResourceType: "appointment",
+		FacilityID:   facilityID,
 		ActorType:    string(actor.Type),
 		ActorUserID:  actor.AuditUserID(),
 		RequestID:    identity.RequestIDFromContext(r.Context()),

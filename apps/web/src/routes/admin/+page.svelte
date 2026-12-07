@@ -323,6 +323,23 @@
 				</p>
 			{/if}
 		</section>
+
+		<!--
+			P-18: the audit log lives at /admin/audit, deliberately NOT in
+			the sidebar — the admin nav contract is frozen at exactly 8
+			destinations, and a 9th fails the shell tests. The link sits
+			here instead, with the access note attached: the page is gated
+			on `audit.read` (super_admin only), so anyone else who follows
+			it sees the server's 403 as the page's error state.
+		-->
+		<section class="sigap-ringkasan-section" aria-labelledby="ringkasan-audit">
+			<h2 class="sigap-ringkasan-section__title" id="ringkasan-audit">Log audit</h2>
+			<p class="sigap-ringkasan-section__empty">
+				Catatan kejadian sistem yang hanya-baca — siapa melakukan apa, kapan, dan di
+				fasilitas mana. Hanya untuk super admin.
+			</p>
+			<a class="sigap-ringkasan-link" href="/admin/audit">Buka Log audit</a>
+		</section>
 	</AdminReadState>
 </div>
 

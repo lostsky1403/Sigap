@@ -48,6 +48,16 @@ var Registry = []Route{
 	// the list above — no permission key, the handler resolves the
 	// citizen identity itself and 401s anything else.
 	{Method: http.MethodPost, Path: "/api/v1/patient/appointments/claim"},
+	// P-18: withdraw the booking consent for an appointment, proved by
+	// the same two facts as the claim (check-in code + booking phone).
+	// No permission key — the handler resolves the appointment from the
+	// code and refuses a phone mismatch, like the claim does.
+	{Method: http.MethodPost, Path: "/api/v1/patient/appointments/consent/withdraw"},
+	// P-18: the read side of the append-only audit log (F-28). The
+	// audit.read key existed since migration 0017 but gated nothing
+	// until this route; it is granted to super_admin only.
+	{Method: http.MethodGet, Path: "/api/v1/admin/audit-events", RequiredPolicy: "audit.read"},
+	{Method: http.MethodGet, Path: "/api/v1/admin/audit-events/", Prefix: true, RequiredPolicy: "audit.read"},
 	{Method: http.MethodGet, Path: "/api/v1/admin/facilities", RequiredPolicy: "facility.read"},
 	{Method: http.MethodGet, Path: "/api/v1/admin/facilities/", Prefix: true, RequiredPolicy: "facility.read"},
 	{Method: http.MethodPost, Path: "/api/v1/admin/facilities", RequiredPolicy: "facility.manage"},

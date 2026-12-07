@@ -153,6 +153,7 @@ func TestRegionalScenarios_CitizenCrossOrgDiscoveryAndBooking(t *testing.T) {
 		"practitioner_schedule_id": schedA,
 		"patient_display_name":     "Budi Warga",
 		"patient_phone":            "081234567890",
+		"consent_given":            true,
 		"appointment_time":         aptTimeStr,
 	}
 	raw, _ := json.Marshal(booking)

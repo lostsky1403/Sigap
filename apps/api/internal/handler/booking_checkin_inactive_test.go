@@ -244,6 +244,7 @@ func TestBookAppointment_InactiveFacility_Rejected(t *testing.T) {
 			"practitioner_schedule_id": schedID,
 			"patient_display_name":     "Pasien Uji",
 			"patient_phone":            phone,
+			"consent_given":            true,
 			"appointment_time":         aptTime,
 		})
 	}

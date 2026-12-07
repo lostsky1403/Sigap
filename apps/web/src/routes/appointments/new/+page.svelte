@@ -72,6 +72,15 @@
 	let patientName = '';
 	let patientPhone = '';
 	let notes = '';
+	/**
+	 * P-18: explicit booking consent (text version "v1", see
+	 * design/patient-identity-consent.md §6). The server requires it —
+	 * a booking without consent_given: true is answered 400 — and the
+	 * checkbox is deliberately NOT restored from the session draft: a
+	 * saved draft must not come back pre-ticked, because consent is a
+	 * per-submit affirmation, not a saved preference.
+	 */
+	let consentGiven = false;
 
 	/* ---------------- slots (P-03) ---------------- */
 
@@ -551,6 +560,12 @@
 		if (nameError) errors.patient_display_name = nameError;
 		const phoneError = validatePhone(patientPhone);
 		if (phoneError) errors.patient_phone = phoneError;
+		// P-18: booking consent is required by the server (400 without
+		// it), so the client must not let an unticked submit reach it.
+		if (!consentGiven) {
+			errors.consent =
+				'Centang persetujuan pemrosesan data untuk membuat janji temu.';
+		}
 		return errors;
 	}
 
@@ -658,7 +673,12 @@
 				that gets stored, rather than two differently zoned readings
 				of one booking.
 			*/
-			appointmentTime: new Date(appointmentTime).toISOString()
+			appointmentTime: new Date(appointmentTime).toISOString(),
+			// P-18: the consent the citizen ticked, with the version of
+			// the text they saw. The server is the authority — an unknown
+			// version is answered 400.
+			consentGiven,
+			consentTextVersion: 'v1'
 		});
 
 		if (outcome.ok) {
@@ -985,6 +1005,20 @@
 			</div>
 
 			<!--
+				P-18: the consent receipt. The booking was only accepted
+				because the citizen ticked the v1 consent, so the confirmation
+				says what was agreed to and where it can be withdrawn — the
+				status page, with the check-in code and the booking phone.
+				Withdrawal stops future reminder sends; it does not delete
+				this appointment.
+			-->
+			<p class="sigap-booking__consent-note">
+				Persetujuan pemrosesan data (v1) sudah dicatat untuk janji ini. Anda bisa
+				menariknya kapan saja dari halaman status janji dengan kode check-in dan nomor
+				telepon yang dipakai saat booking.
+			</p>
+
+			<!--
 				The appointment id used to be surfaced here behind a
 				collapsible technical-details disclosure, because the check-in
 				form demanded it. Check-in is code-only now (P-02): the
@@ -1245,6 +1279,48 @@
 				<Field id="sigap-booking-notes" label="Catatan" optional>
 					<Textarea id="sigap-booking-notes" rows={2} bind:value={notes} />
 				</Field>
+
+				<!--
+					P-18: explicit booking consent (text version "v1",
+					design/patient-identity-consent.md §6). The checkbox is
+					the consent: without it the server answers 400 and
+					creates nothing, and no consent row is written. The text
+					is the exact v1 wording — the ledger stores only the
+					version, so the wording the citizen saw must not drift
+					from the document.
+				-->
+				<div class="sigap-booking__consent">
+					<label class="sigap-booking__consent-label" for="sigap-booking-consent">
+						<input
+							id="sigap-booking-consent"
+							type="checkbox"
+							bind:checked={consentGiven}
+							aria-invalid={fieldErrors.consent ? 'true' : 'false'}
+							aria-describedby={fieldErrors.consent
+								? 'sigap-booking-consent-error'
+								: 'sigap-booking-consent-helper'}
+						/>
+						<span>
+							Dengan mencentang ini, saya setuju data nama dan nomor telepon saya dipakai
+							untuk membuat janji temu ini, mengatur antrean, dan mengirim pengingat
+							kunjungan. Saya bisa menarik persetujuan ini kapan saja dari halaman status
+							janji — penarikan hanya menghentikan pengiriman selanjutnya, bukan menghapus
+							janji yang sudah dibuat.
+						</span>
+					</label>
+					<p id="sigap-booking-consent-helper" class="sigap-booking__consent-helper">
+						Persetujuan ini dicatat (versi v1) dan bisa ditarik kapan saja.
+					</p>
+					{#if fieldErrors.consent}
+						<p
+							id="sigap-booking-consent-error"
+							class="sigap-booking__consent-error"
+							role="alert"
+						>
+							{fieldErrors.consent}
+						</p>
+					{/if}
+				</div>
 			</fieldset>
 
 				<div class="sigap-booking__submit">

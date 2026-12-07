@@ -159,7 +159,10 @@ const facilityField = () => labelled('Fasilitas') as HTMLSelectElement;
 const serviceField = () => labelled('Layanan') as HTMLSelectElement;
 const dateField = () => labelled('Tanggal kunjungan') as HTMLInputElement;
 const nameField = () => labelled('Nama pasien') as HTMLInputElement;
-const phoneField = () => labelled('Nomor telepon') as HTMLInputElement;
+// Anchored: the P-18 consent checkbox label also contains "nomor
+// telepon" ("data nama dan nomor telepon saya dipakai..."), so an
+// unanchored query matches the checkbox as well as this field.
+const phoneField = () => labelled('^Nomor telepon') as HTMLInputElement;
 /** The radio for one slot, found by its start time ("10.00"). Anchored: the
  * accessible name starts with the start time, so "09.30–10.00" must not
  * match a query for "10.00". */
@@ -182,6 +185,9 @@ async function fillValidBooking() {
 	await fireEvent.click(slotRadio('10.00'));
 	await fireEvent.input(nameField(), { target: { value: 'Siti Rahma' } });
 	await fireEvent.input(phoneField(), { target: { value: '081234567890' } });
+	// P-18: booking consent is required by the server (400 without it),
+	// so a valid booking ticks the v1 consent checkbox.
+	await fireEvent.click(screen.getByLabelText(/Dengan mencentang ini, saya setuju/));
 }
 
 beforeEach(() => {
@@ -574,6 +580,34 @@ describe('/appointments/new', () => {
 		expect(calls.some((c) => c.method === 'POST')).toBe(false);
 	});
 
+	it('blocks submission when booking consent is not ticked (P-18)', async () => {
+		const calls = mockApi(defaultHandler);
+		render(Booking);
+		await waitFor(() => expect(facilityField()).toBeTruthy());
+
+		// Fill everything EXCEPT the consent checkbox: fillValidBooking
+		// ticks it, so this test fills the same fields by hand.
+		await fireEvent.change(facilityField(), { target: { value: FACILITIES[0].id } });
+		await waitFor(() => expect(serviceField()).toBeTruthy());
+		await fireEvent.change(serviceField(), { target: { value: UNITS[0].id } });
+		await waitFor(() => expect(dateField()).toBeTruthy());
+		await fireEvent.input(dateField(), { target: { value: '2099-06-01' } });
+		await waitFor(() => expect(slotRadio('10.00')).toBeTruthy());
+		await fireEvent.click(slotRadio('10.00'));
+		await fireEvent.input(nameField(), { target: { value: 'Siti Rahma' } });
+		await fireEvent.input(phoneField(), { target: { value: '081234567890' } });
+
+		// The consent checkbox is deliberately NOT ticked: the server
+		// refuses a booking without consent_given: true (400), so the
+		// client must not send one.
+		await fireEvent.click(screen.getByRole('button', { name: /Konfirmasi janji temu/ }));
+
+		await waitFor(() =>
+			expect(document.body.textContent).toContain('Centang persetujuan pemrosesan data')
+		);
+		expect(calls.some((c) => c.method === 'POST')).toBe(false);
+	});
+
 	it('blocks submission when no slot is picked', async () => {
 		const calls = mockApi(defaultHandler);
 		render(Booking);
@@ -733,6 +767,8 @@ describe('/appointments/new', () => {
 		expect(Object.keys(body).sort()).toEqual(
 			[
 				'appointment_time',
+				'consent_given',
+				'consent_text_version',
 				'facility_id',
 				'patient_display_name',
 				'patient_phone',
@@ -748,6 +784,12 @@ describe('/appointments/new', () => {
 		expect(body.practitioner_schedule_id).toBe(SCHEDULE_ID);
 		expect(body.patient_display_name).toBe('Siti Rahma');
 		expect(body.patient_phone).toBe('081234567890');
+		// P-18: the consent the citizen ticked, with the version of the text
+		// they saw. The server refuses a booking without consent_given: true,
+		// so its absence here would mean every submit fails with 400 after a
+		// green local validation — the same silent-key class as patient_name.
+		expect(body.consent_given).toBe(true);
+		expect(body.consent_text_version).toBe('v1');
 		expect(body).not.toHaveProperty('patient_name');
 		expect(body).not.toHaveProperty('practitioner_id');
 

@@ -110,8 +110,9 @@ func extractPractitionerID(path string) string {
 
 // logPractitionerAccess records an audit event for a practitioner
 // endpoint access. ResourceType is "practitioner" and the resource id is
-// the practitioner row.
-func (h *AdminHandler) logPractitionerAccess(r *http.Request, actor identity.Actor, action, status, detail, practitionerID string) {
+// the practitioner row. facilityID is the single facility the event
+// belongs to, or "" (NULL) when no single facility is known.
+func (h *AdminHandler) logPractitionerAccess(r *http.Request, actor identity.Actor, action, status, detail, practitionerID, facilityID string) {
 	if h.audit == nil {
 		return
 	}
@@ -126,6 +127,7 @@ func (h *AdminHandler) logPractitionerAccess(r *http.Request, actor identity.Act
 		Action:       action,
 		ResourceType: "practitioner",
 		ResourceID:   practitionerID,
+		FacilityID:   facilityID,
 		ActorType:    string(actor.Type),
 		ActorUserID:  actor.AuditUserID(),
 		RequestID:    identity.RequestIDFromContext(r.Context()),
@@ -210,6 +212,18 @@ func (h *AdminHandler) ListPractitioners(w http.ResponseWriter, r *http.Request)
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
+	// Single-facility audit attribution: the ?facility_id= value when it
+	// parses as a UUID, zero otherwise (multi-facility list or an invalid
+	// filter). facilityIDString renders a zero UUID as "" (NULL).
+	var listFilter uuid.UUID
+	filterPresent := false
+	if v := strings.TrimSpace(r.URL.Query().Get("facility_id")); v != "" {
+		filterPresent = true
+		if parsed, err := uuid.Parse(v); err == nil {
+			listFilter = parsed
+		}
+	}
+
 	// The read set is resolved BEFORE any pool access, mirroring
 	// ListFacilities: an actor with no authorized facility is answered
 	// 200 + [] without ever touching the database.
@@ -225,12 +239,12 @@ func (h *AdminHandler) ListPractitioners(w http.ResponseWriter, r *http.Request)
 			"success": true,
 			"data":    []practitionerResponse{},
 		})
-		h.logPractitionerAccess(r, actor, "practitioner.list", status, detail, "")
+		h.logPractitionerAccess(r, actor, "practitioner.list", status, detail, "", facilityIDString(&listFilter))
 		return
 	}
 	if h.pool == nil {
 		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
-		h.logPractitionerAccess(r, actor, "practitioner.list", "error", "nil pool", "")
+		h.logPractitionerAccess(r, actor, "practitioner.list", "error", "nil pool", "", facilityIDString(&listFilter))
 		return
 	}
 
@@ -243,15 +257,13 @@ func (h *AdminHandler) ListPractitioners(w http.ResponseWriter, r *http.Request)
 		conditions = append(conditions, "facility_id = ANY($1)")
 		args = append(args, readSet.IDs)
 	}
-	if facilityFilter := strings.TrimSpace(r.URL.Query().Get("facility_id")); facilityFilter != "" {
-		if facilityID, err := uuid.Parse(facilityFilter); err == nil {
-			conditions = append(conditions, fmt.Sprintf("facility_id = $%d", len(args)+1))
-			args = append(args, facilityID)
-		} else {
-			// Unparsable filter narrows to nothing, same as an
-			// out-of-scope one: 200 + [], never a probing error.
-			conditions = append(conditions, "false")
-		}
+	if listFilter != uuid.Nil {
+		conditions = append(conditions, fmt.Sprintf("facility_id = $%d", len(args)+1))
+		args = append(args, listFilter)
+	} else if filterPresent {
+		// Unparsable filter narrows to nothing, same as an
+		// out-of-scope one: 200 + [], never a probing error.
+		conditions = append(conditions, "false")
 	}
 	if len(conditions) > 0 {
 		query += " WHERE " + strings.Join(conditions, " AND ")
@@ -261,7 +273,7 @@ func (h *AdminHandler) ListPractitioners(w http.ResponseWriter, r *http.Request)
 	rows, err := h.pool.Query(ctx, query, args...)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal mengambil data praktisi.")
-		h.logPractitionerAccess(r, actor, "practitioner.list", "error", err.Error(), "")
+		h.logPractitionerAccess(r, actor, "practitioner.list", "error", err.Error(), "", facilityIDString(&listFilter))
 		return
 	}
 	defer rows.Close()
@@ -272,7 +284,7 @@ func (h *AdminHandler) ListPractitioners(w http.ResponseWriter, r *http.Request)
 		if err := rows.Scan(&p.ID, &p.FacilityID, &p.DisplayName, &p.Role,
 			&p.IsActive, &p.CreatedAt, &p.UpdatedAt); err != nil {
 			writeError(w, http.StatusInternalServerError, "Gagal membaca data praktisi.")
-			h.logPractitionerAccess(r, actor, "practitioner.list", "error", err.Error(), "")
+			h.logPractitionerAccess(r, actor, "practitioner.list", "error", err.Error(), "", facilityIDString(&listFilter))
 			return
 		}
 		results = append(results, p)
@@ -282,7 +294,7 @@ func (h *AdminHandler) ListPractitioners(w http.ResponseWriter, r *http.Request)
 		"success": true,
 		"data":    results,
 	})
-	h.logPractitionerAccess(r, actor, "practitioner.list", "ok", fmt.Sprintf("count=%d", len(results)), "")
+	h.logPractitionerAccess(r, actor, "practitioner.list", "ok", fmt.Sprintf("count=%d", len(results)), "", facilityIDString(&listFilter))
 }
 
 // GetPractitioner handles GET /api/v1/admin/practitioners/{id}.
@@ -296,7 +308,7 @@ func (h *AdminHandler) GetPractitioner(w http.ResponseWriter, r *http.Request) {
 	id := extractPractitionerID(r.URL.Path)
 	if id == "" {
 		writeError(w, http.StatusBadRequest, "ID praktisi tidak valid.")
-		h.logPractitionerAccess(r, actor, "practitioner.get", "error", "missing id", "")
+		h.logPractitionerAccess(r, actor, "practitioner.get", "error", "missing id", "", "")
 		return
 	}
 
@@ -305,7 +317,7 @@ func (h *AdminHandler) GetPractitioner(w http.ResponseWriter, r *http.Request) {
 
 	if _, err := uuid.Parse(id); err != nil {
 		writeError(w, http.StatusNotFound, "Praktisi tidak ditemukan.")
-		h.logPractitionerAccess(r, actor, "practitioner.get", "not_found", "invalid id", id)
+		h.logPractitionerAccess(r, actor, "practitioner.get", "not_found", "invalid id", id, "")
 		return
 	}
 
@@ -315,12 +327,12 @@ func (h *AdminHandler) GetPractitioner(w http.ResponseWriter, r *http.Request) {
 	liveActor, scope, _, authorized := h.beginFacilityRead(r, actor, "practitioner.read")
 	if !authorized {
 		writeError(w, http.StatusNotFound, "Praktisi tidak ditemukan.")
-		h.logPractitionerAccess(r, actor, "practitioner.get", "not_found", "no practitioner.read facility authorized", id)
+		h.logPractitionerAccess(r, actor, "practitioner.get", "not_found", "no practitioner.read facility authorized", id, "")
 		return
 	}
 	if h.pool == nil {
 		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
-		h.logPractitionerAccess(r, actor, "practitioner.get", "error", "nil pool", id)
+		h.logPractitionerAccess(r, actor, "practitioner.get", "error", "nil pool", id, "")
 		return
 	}
 
@@ -329,17 +341,17 @@ func (h *AdminHandler) GetPractitioner(w http.ResponseWriter, r *http.Request) {
 		`SELECT facility_id FROM practitioners WHERE id = $1`, id).Scan(&practitionerFacilityID); err != nil {
 		if err == pgx.ErrNoRows {
 			writeError(w, http.StatusNotFound, "Praktisi tidak ditemukan.")
-			h.logPractitionerAccess(r, actor, "practitioner.get", "not_found", id, id)
+			h.logPractitionerAccess(r, actor, "practitioner.get", "not_found", id, id, "")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "Gagal mengambil data praktisi.")
-		h.logPractitionerAccess(r, actor, "practitioner.get", "error", err.Error(), id)
+		h.logPractitionerAccess(r, actor, "practitioner.get", "error", err.Error(), id, "")
 		return
 	}
 
 	if decision := auth.AuthorizeFacilityRead(liveActor, scope, "practitioner.read", practitionerFacilityID); !decision.Allowed {
 		writeError(w, http.StatusNotFound, "Praktisi tidak ditemukan.")
-		h.logPractitionerAccess(r, actor, "practitioner.get", "forbidden", decision.Reason, id)
+		h.logPractitionerAccess(r, actor, "practitioner.get", "forbidden", decision.Reason, id, facilityIDString(practitionerFacilityID))
 		return
 	}
 
@@ -353,11 +365,11 @@ func (h *AdminHandler) GetPractitioner(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			writeError(w, http.StatusNotFound, "Praktisi tidak ditemukan.")
-			h.logPractitionerAccess(r, actor, "practitioner.get", "not_found", id, id)
+			h.logPractitionerAccess(r, actor, "practitioner.get", "not_found", id, id, facilityIDString(practitionerFacilityID))
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "Gagal mengambil data praktisi.")
-		h.logPractitionerAccess(r, actor, "practitioner.get", "error", err.Error(), id)
+		h.logPractitionerAccess(r, actor, "practitioner.get", "error", err.Error(), id, facilityIDString(practitionerFacilityID))
 		return
 	}
 
@@ -365,7 +377,7 @@ func (h *AdminHandler) GetPractitioner(w http.ResponseWriter, r *http.Request) {
 		"success": true,
 		"data":    p,
 	})
-	h.logPractitionerAccess(r, actor, "practitioner.get", "ok", id, id)
+	h.logPractitionerAccess(r, actor, "practitioner.get", "ok", id, id, facilityIDString(practitionerFacilityID))
 }
 
 // CreatePractitioner handles POST /api/v1/admin/practitioners.
@@ -376,12 +388,12 @@ func (h *AdminHandler) CreatePractitioner(w http.ResponseWriter, r *http.Request
 	var req createPractitionerRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "Format permintaan tidak valid.")
-		h.logPractitionerAccess(r, actor, "practitioner.created", "error", "invalid json", "")
+		h.logPractitionerAccess(r, actor, "practitioner.created", "error", "invalid json", "", "")
 		return
 	}
 	if err := validateCreatePractitioner(req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
-		h.logPractitionerAccess(r, actor, "practitioner.created", "validation_error", err.Error(), "")
+		h.logPractitionerAccess(r, actor, "practitioner.created", "validation_error", err.Error(), "", "")
 		return
 	}
 
@@ -395,18 +407,18 @@ func (h *AdminHandler) CreatePractitioner(w http.ResponseWriter, r *http.Request
 			detail = "scope resolution failed"
 		}
 		writeError(w, http.StatusNotFound, "Praktisi tidak ditemukan.")
-		h.logPractitionerAccess(r, actor, "practitioner.created", "error", detail, "")
+		h.logPractitionerAccess(r, actor, "practitioner.created", "error", detail, "", "")
 		return
 	}
 	facilityID, ferr := uuid.Parse(req.FacilityID)
 	if ferr != nil {
 		writeError(w, http.StatusBadRequest, "Facility ID tidak valid.")
-		h.logPractitionerAccess(r, actor, "practitioner.created", "error", "invalid facility_id", "")
+		h.logPractitionerAccess(r, actor, "practitioner.created", "error", "invalid facility_id", "", "")
 		return
 	}
 	if !auth.FacilityScopeResultAllows(scope, facilityID) {
 		writeError(w, http.StatusForbidden, "Akses ditolak: facility_id di luar lingkup yang diizinkan.")
-		h.logPractitionerAccess(r, actor, "practitioner.created", "forbidden", "facility_id outside scope", "")
+		h.logPractitionerAccess(r, actor, "practitioner.created", "forbidden", "facility_id outside scope", "", req.FacilityID)
 		return
 	}
 	// Scope alone is not enough: the mutation permission must be held at
@@ -414,12 +426,12 @@ func (h *AdminHandler) CreatePractitioner(w http.ResponseWriter, r *http.Request
 	// scope.
 	if decision := auth.AuthorizeFacilityMutation(actor, scope, "practitioner.manage", facilityID); !decision.Allowed {
 		writeError(w, http.StatusForbidden, "Akses ditolak: izin tidak berlaku untuk fasilitas tujuan.")
-		h.logPractitionerAccess(r, actor, "practitioner.created", "forbidden", decision.Reason, "")
+		h.logPractitionerAccess(r, actor, "practitioner.created", "forbidden", decision.Reason, "", req.FacilityID)
 		return
 	}
 	if h.pool == nil {
 		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
-		h.logPractitionerAccess(r, actor, "practitioner.created", "error", "nil pool", "")
+		h.logPractitionerAccess(r, actor, "practitioner.created", "error", "nil pool", "", req.FacilityID)
 		return
 	}
 
@@ -433,7 +445,7 @@ func (h *AdminHandler) CreatePractitioner(w http.ResponseWriter, r *http.Request
 		&p.IsActive, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal membuat praktisi.")
-		h.logPractitionerAccess(r, actor, "practitioner.created", "error", err.Error(), "")
+		h.logPractitionerAccess(r, actor, "practitioner.created", "error", err.Error(), "", req.FacilityID)
 		return
 	}
 
@@ -444,7 +456,7 @@ func (h *AdminHandler) CreatePractitioner(w http.ResponseWriter, r *http.Request
 	// Audit AFTER the write, outside any transaction: this handler holds
 	// no row lock, so the insert cannot deadlock against the audit
 	// insert the way the P-11 role-update transaction did.
-	h.logPractitionerAccess(r, actor, "practitioner.created", "ok", p.ID, p.ID)
+	h.logPractitionerAccess(r, actor, "practitioner.created", "ok", p.ID, p.ID, p.FacilityID)
 }
 
 // UpdatePractitioner handles PATCH /api/v1/admin/practitioners/{id}.
@@ -454,19 +466,19 @@ func (h *AdminHandler) UpdatePractitioner(w http.ResponseWriter, r *http.Request
 	id := extractPractitionerID(r.URL.Path)
 	if id == "" {
 		writeError(w, http.StatusBadRequest, "ID praktisi tidak valid.")
-		h.logPractitionerAccess(r, actor, "practitioner.updated", "error", "missing id", "")
+		h.logPractitionerAccess(r, actor, "practitioner.updated", "error", "missing id", "", "")
 		return
 	}
 
 	var req updatePractitionerRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "Format permintaan tidak valid.")
-		h.logPractitionerAccess(r, actor, "practitioner.updated", "error", "invalid json", id)
+		h.logPractitionerAccess(r, actor, "practitioner.updated", "error", "invalid json", id, "")
 		return
 	}
 	if err := validateUpdatePractitioner(req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
-		h.logPractitionerAccess(r, actor, "practitioner.updated", "validation_error", err.Error(), id)
+		h.logPractitionerAccess(r, actor, "practitioner.updated", "validation_error", err.Error(), id, "")
 		return
 	}
 
@@ -494,7 +506,7 @@ func (h *AdminHandler) UpdatePractitioner(w http.ResponseWriter, r *http.Request
 	}
 	if len(setClauses) == 0 {
 		writeError(w, http.StatusBadRequest, "Tidak ada field yang diupdate.")
-		h.logPractitionerAccess(r, actor, "practitioner.updated", "error", "no fields", id)
+		h.logPractitionerAccess(r, actor, "practitioner.updated", "error", "no fields", id, "")
 		return
 	}
 
@@ -508,12 +520,12 @@ func (h *AdminHandler) UpdatePractitioner(w http.ResponseWriter, r *http.Request
 			detail = "scope resolution failed"
 		}
 		writeError(w, http.StatusNotFound, "Praktisi tidak ditemukan.")
-		h.logPractitionerAccess(r, actor, "practitioner.updated", "error", detail, id)
+		h.logPractitionerAccess(r, actor, "practitioner.updated", "error", detail, id, "")
 		return
 	}
 	if h.pool == nil {
 		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
-		h.logPractitionerAccess(r, actor, "practitioner.updated", "error", "nil pool", id)
+		h.logPractitionerAccess(r, actor, "practitioner.updated", "error", "nil pool", id, "")
 		return
 	}
 
@@ -528,11 +540,11 @@ func (h *AdminHandler) UpdatePractitioner(w http.ResponseWriter, r *http.Request
 		if err != nil {
 			if err == pgx.ErrNoRows {
 				writeError(w, http.StatusNotFound, "Praktisi tidak ditemukan.")
-				h.logPractitionerAccess(r, actor, "practitioner.updated", "not_found", id, id)
+				h.logPractitionerAccess(r, actor, "practitioner.updated", "not_found", id, id, "")
 				return
 			}
 			writeError(w, http.StatusInternalServerError, "Gagal mengambil praktisi.")
-			h.logPractitionerAccess(r, actor, "practitioner.updated", "error", err.Error(), id)
+			h.logPractitionerAccess(r, actor, "practitioner.updated", "error", err.Error(), id, "")
 			return
 		}
 		storedFacilityID = &stored
@@ -541,7 +553,7 @@ func (h *AdminHandler) UpdatePractitioner(w http.ResponseWriter, r *http.Request
 	if storedFacilityID != nil {
 		if decision := auth.AuthorizeFacilityMutation(actor, scope, "practitioner.manage", *storedFacilityID); !decision.Allowed {
 			writeError(w, http.StatusNotFound, "Praktisi tidak ditemukan.")
-			h.logPractitionerAccess(r, actor, "practitioner.updated", "not_found", decision.Reason, id)
+			h.logPractitionerAccess(r, actor, "practitioner.updated", "not_found", decision.Reason, id, facilityIDString(storedFacilityID))
 			return
 		}
 	}
@@ -569,17 +581,17 @@ func (h *AdminHandler) UpdatePractitioner(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			writeError(w, http.StatusNotFound, "Praktisi tidak ditemukan.")
-			h.logPractitionerAccess(r, actor, "practitioner.updated", "not_found", id, id)
+			h.logPractitionerAccess(r, actor, "practitioner.updated", "not_found", id, id, facilityIDString(storedFacilityID))
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "Gagal mengupdate praktisi.")
-		h.logPractitionerAccess(r, actor, "practitioner.updated", "error", err.Error(), id)
+		h.logPractitionerAccess(r, actor, "practitioner.updated", "error", err.Error(), id, facilityIDString(storedFacilityID))
 		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": p})
 	// Audit AFTER the write, outside any transaction (see CreatePractitioner).
-	h.logPractitionerAccess(r, actor, "practitioner.updated", "ok", p.ID, p.ID)
+	h.logPractitionerAccess(r, actor, "practitioner.updated", "ok", p.ID, p.ID, p.FacilityID)
 }
 
 // --- Practitioner mutation options (P-12) ---
@@ -628,12 +640,12 @@ func (h *AdminHandler) ListPractitionerOptions(w http.ResponseWriter, r *http.Re
 			"success": true,
 			"data":    practitionerOptionsResponse{Facilities: []practitionerOptionFacility{}},
 		})
-		h.logPractitionerAccess(r, actor, "practitioner.options", status, detail, "")
+		h.logPractitionerAccess(r, actor, "practitioner.options", status, detail, "", "")
 		return
 	}
 	if h.pool == nil {
 		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
-		h.logPractitionerAccess(r, actor, "practitioner.options", "error", "nil pool", "")
+		h.logPractitionerAccess(r, actor, "practitioner.options", "error", "nil pool", "", "")
 		return
 	}
 
@@ -645,7 +657,7 @@ func (h *AdminHandler) ListPractitionerOptions(w http.ResponseWriter, r *http.Re
 		manageSet.Unrestricted, manageSet.IDs)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal mengambil pilihan praktisi.")
-		h.logPractitionerAccess(r, actor, "practitioner.options", "error", err.Error(), "")
+		h.logPractitionerAccess(r, actor, "practitioner.options", "error", err.Error(), "", "")
 		return
 	}
 	defer rows.Close()
@@ -655,7 +667,7 @@ func (h *AdminHandler) ListPractitionerOptions(w http.ResponseWriter, r *http.Re
 		var f practitionerOptionFacility
 		if err := rows.Scan(&f.ID, &f.Name); err != nil {
 			writeError(w, http.StatusInternalServerError, "Gagal membaca pilihan praktisi.")
-			h.logPractitionerAccess(r, actor, "practitioner.options", "error", err.Error(), "")
+			h.logPractitionerAccess(r, actor, "practitioner.options", "error", err.Error(), "", "")
 			return
 		}
 		facilities = append(facilities, f)
@@ -665,7 +677,7 @@ func (h *AdminHandler) ListPractitionerOptions(w http.ResponseWriter, r *http.Re
 		"success": true,
 		"data":    practitionerOptionsResponse{Facilities: facilities},
 	})
-	h.logPractitionerAccess(r, actor, "practitioner.options", "ok", fmt.Sprintf("count=%d", len(facilities)), "")
+	h.logPractitionerAccess(r, actor, "practitioner.options", "ok", fmt.Sprintf("count=%d", len(facilities)), "", "")
 }
 
 // PractitionersRouter dispatches practitioner catalog requests by method

@@ -125,8 +125,13 @@ DESIGN-ONLY. A 6-character check-in code remains a **visit bearer token** only
 A consent grant is the unit the evaluator in `apps/api/internal/consent` reasons
 over. It is a purpose-bound, scoped, revocable, time-boxed record. The fields
 below map 1:1 to the `Grant`/`Request`/`Decision` types in `policy.go`; the
-ledger that *stores* them is DESIGN-ONLY (no table, column, or migration), so
-`Grant` is a fully-populated in-memory value supplied by a caller.
+ledger that *stores* them was DESIGN-ONLY until P-18 — migration
+`0020_patient_consents` (`patient_consents`) now stores the BOOKING consent
+(one row per appointment: appointment, canonical +62 phone, purpose
+`'appointment'`, text version, granted_at, withdrawn_at), so the "Purpose" /
+"Revocation" rows below are RUNNING for booking consent only. The evaluator
+itself still has no clinical call site: no handler reads `medical_records`,
+so there is no clinical read to gate with `Evaluate`.
 
 | Field | Meaning | In `consent` | Status |
 |---|---|---|---|
@@ -134,11 +139,11 @@ ledger that *stores* them is DESIGN-ONLY (no table, column, or migration), so
 | **Authorized actor** | the single professional allowed to act on the grant (synthetic local id) | `Grant.ActorID` ↔ `Request.ActorID` | DESIGN-ONLY (consent-level binding; still requires the upstream professional-authorization gate) |
 | **Authorized facility** | where the grant applies | `Scope.FacilityID` | DESIGN-ONLY (no `patient_facility` row) |
 | **Authorized organization** | the organization under which the grant applies | `Scope.OrganizationID` | DESIGN-ONLY |
-| **Purpose** | the consented use | `Purpose` / `Request.ReadPurpose` | DESIGN-ONLY (no ledger yet) |
+| **Purpose** | the consented use | `Purpose` / `Request.ReadPurpose` | RUNNING for booking consent (`patient_consents.purpose = 'appointment'`, P-18); DESIGN-ONLY for clinical purposes |
 | **Resource category** | which class of record content the grant permits (e.g. `clinical_record`, `medication_history`, `billing`) | `Grant.ResourceCategory` ↔ `Request.ResourceCategory` | DESIGN-ONLY (empty = uncategorized = denies) |
 | **Scope** | subject + facility + organization bounds | `Scope` | DESIGN-ONLY |
 | **Validity period** | active window | `Validity.{NotBefore,NotAfter}` | DESIGN-ONLY |
-| **Revocation** | withdrawn? when? | `Revocation` | DESIGN-ONLY |
+| **Revocation** | withdrawn? when? | `Revocation` | RUNNING for booking consent (`patient_consents.withdrawn_at` + `withdrawn_via`, P-18); DESIGN-ONLY for clinical grants |
 | **Emergency policy** | may break-glass? mandatory review? | `EmergencyPolicy` | DESIGN-ONLY |
 | **Audit event** | immutably records who read what | `Decision.Audit` (`AuditEvent`) → `audit_events` | RUNNING (append-only hash chain); consent decisions populate it (see §4) |
 | **Patient-visible history** | the patient sees their own access log | *future* read path off `audit_events` | DESIGN-ONLY |
@@ -209,6 +214,25 @@ is a pure function over synthetic identifiers.
   with every decision — allow or deny — capturing the request as stated
   (actor, subject, facility, organization, purpose, resource category), the
   evaluation instant, and the outcome (see §3).
+- **RUNNING (P-18 follow-up).** Every facility-scoped audit write now
+  threads `facility_id` explicitly into the event (helper
+  `facilityIDString(*uuid.UUID)` in `apps/api/internal/handler/`; empty
+  string → NULL via `audit.Service`). Filled: `facility.*`,
+  `schedule.*`, `service_unit.*`, `practitioner.*`, `queue.read` /
+  `queue.status_updated`, `appointment.*` (admin + booking + claim +
+  withdraw), `consent.granted` / `consent.withdrawn`, and notification
+  get/retry/cancel/list (list only when the effective set is exactly one
+  facility). Deliberately NULL: all multi-facility lists without a single
+  filter, `user.*`, `organization.*`, `audit.list`, `authz.denied`,
+  `notification.summary`, and any event that fails before its facility is
+  known. Only a real `facilities(id)` UUID may be threaded — never a
+  schedule, appointment, or practitioner id. Consequence: the
+  `?facility_id=` filter only matches events written AFTER this fix went
+  live; pre-existing rows keep their NULL (append-only, no backfill).
+  Pinned by `TestAuditFacilityID_Threaded` in
+  `apps/api/internal/handler/audit_facility_test.go`. The clinical evaluator
+  `AuditEvent` (per-`Grant` emission) is still DESIGN-ONLY: the evaluator
+  has no clinical call site.
 - **DESIGN-ONLY (PROPOSED).** Emitting that *consent* `AuditEvent` into the
   `audit_events` stream — per the `Grant` evaluated — is designed, not wired.
   Same for break-glass: every emergency allow must produce an audit event
@@ -230,4 +254,39 @@ is a pure function over synthetic identifiers.
    DESIGN-ONLY, blocked).
 3. Any unrestricted patient search or identity-mapping endpoint.
 4. A consent ledger table/column; the evaluator reasons over a supplied `Grant`
-   only. Wiring a real ledger is a PROPOSED follow-up.
+   only. Wiring a real ledger is a PROPOSED follow-up. — **SUPERSEDED for
+   booking consent by P-18:** migration `0020_patient_consents` stores the
+   booking-consent ledger (see §2). The evaluator's `Grant` is still supplied
+   in-memory; the ledger is not yet wired into `Evaluate`.
+
+---
+
+## 6. Booking consent text, version 1 (RUNNING, P-18)
+
+The booking form (`apps/web/src/routes/appointments/new/+page.svelte`,
+step 3) shows this exact wording, and the ledger stores only the version
+(`patient_consents.text_version = 'v1'`). The wording the citizen saw must
+not drift from this section: if the text changes, the version bumps and the
+new text is recorded here with its version.
+
+> Dengan mencentang ini, saya setuju data nama dan nomor telepon saya dipakai
+> untuk membuat janji temu ini, mengatur antrean, dan mengirim pengingat
+> kunjungan. Saya bisa menarik persetujuan ini kapan saja dari halaman status
+> janji — penarikan hanya menghentikan pengiriman selanjutnya, bukan menghapus
+> janji yang sudah dibuat.
+
+Rules that follow from the text:
+
+- Booking without the checkbox is refused (400) and creates nothing — the
+  server is the authority, the checkbox is not a courtesy.
+- Withdrawal (`POST /api/v1/patient/appointments/consent/withdraw`, proved by
+  the same two facts as the claim: check-in code + booking phone) stops FUTURE
+  notification sends only. `notification.Enqueue` refuses an appointment send
+  whose consent is withdrawn (`ErrConsentWithdrawn`); a send for an
+  appointment with no consent row (booked before P-18) is grandfathered and
+  allowed. Withdrawal does not delete the appointment and does not undo past
+  processing — that is a data-subject-rights flow (finding #4 L6), not this
+  button.
+- Walk-in / counter tickets create NO consent row: the patient is physically
+  present (operator-mediated), and walk-in enqueues no notification, so there
+  is no send to gate. Recorded as an explicit boundary, not a silent gap.

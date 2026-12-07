@@ -65,6 +65,14 @@ func (h *BookingHandler) WithAudit(a *audit.Service) *BookingHandler {
 	return h
 }
 
+// ConsentTextVersion is the version of the booking consent text the
+// citizen agreed to (P-18, finding #4 L5.2). The full Indonesian text
+// lives in the booking form (web) and in design/patient-identity-
+// consent.md §6; the ledger stores only the version so a future text
+// change is traceable per booking. An unknown version is refused
+// fail-closed rather than recorded against the wrong text.
+const ConsentTextVersion = "v1"
+
 // BookAppointmentRequest is the public booking payload.
 type BookAppointmentRequest struct {
 	FacilityID             string `json:"facility_id"`
@@ -74,6 +82,13 @@ type BookAppointmentRequest struct {
 	PatientPhone           string `json:"patient_phone"`
 	AppointmentTime        string `json:"appointment_time"` // RFC3339
 	Notes                  string `json:"notes,omitempty"`
+	// P-18: explicit consent to process this booking and send reminders
+	// about it. Required true — a booking without it is refused, not
+	// stored with assumed consent (finding #4 L5.2). The consent row is
+	// written in the same transaction as the appointment, so the two can
+	// never exist apart.
+	ConsentGiven       bool   `json:"consent_given"`
+	ConsentTextVersion string `json:"consent_text_version,omitempty"`
 }
 
 // BookAppointmentResponse is the public booking success payload.
@@ -329,6 +344,31 @@ func (h *BookingHandler) BookAppointment(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// P-18: the consent ledger row is written in the SAME transaction as
+	// the appointment, so a booking can never exist without its consent
+	// record and a consent record can never exist without its booking.
+	// The row carries the canonical phone (P-17) and the text version the
+	// citizen agreed to; withdrawal later flips withdrawn_at in place.
+	consentVersion := req.ConsentTextVersion
+	if consentVersion == "" {
+		consentVersion = ConsentTextVersion
+	}
+	var consentID string
+	err = tx.QueryRow(ctx,
+		`INSERT INTO patient_consents
+		 (appointment_id, patient_phone, purpose, text_version)
+		 VALUES ($1, $2, 'appointment', $3)
+		 RETURNING id`,
+		id, phone, consentVersion).Scan(&consentID)
+	if err != nil {
+		slog.Error("booking consent insert failed",
+			"facility_id", req.FacilityID,
+			"appointment_id", id,
+			"err", err.Error())
+		writeError(w, http.StatusInternalServerError, "Gagal menyimpan janji temu.")
+		return
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		slog.Error("booking transaction commit failed",
 			"facility_id", req.FacilityID,
@@ -352,7 +392,13 @@ func (h *BookingHandler) BookAppointment(w http.ResponseWriter, r *http.Request)
 
 	// Audit — sanitize: no raw phone
 	h.logBookingEvent(r, "appointment.created", "ok",
-		fmt.Sprintf("facility=%s service_unit=%s schedule=%s", req.FacilityID, req.ServiceUnitID, req.PractitionerScheduleID))
+		fmt.Sprintf("facility=%s service_unit=%s schedule=%s", req.FacilityID, req.ServiceUnitID, req.PractitionerScheduleID), req.FacilityID)
+
+	// P-18: the consent grant itself is audited as its own resource, so
+	// the audit reader can filter resource_type=consent and see every
+	// grant (and, via the withdrawal endpoint, every withdrawal) without
+	// digging through appointment events. No phone in the metadata.
+	h.logConsentEvent(r, "consent.granted", consentID, id, consentVersion, req.FacilityID)
 
 	// Notification outbox trigger (fire-and-forget). We pass the
 	// booking-id and the patient contact to the enqueue helper; the
@@ -383,6 +429,18 @@ func validateBookAppointment(req BookAppointmentRequest) error {
 	}
 	if _, err := normalizePhone(req.PatientPhone); err != nil {
 		return err
+	}
+	// P-18: consent is a required input, not an assumption. A missing or
+	// false consent_given refuses the booking outright; an unknown text
+	// version refuses too, so a client can never record agreement against
+	// a text the server does not know. Empty version means v1 (clients
+	// written before P-18 send none — but they also send no consent_given,
+	// so they are refused on the line above, not grandfathered in).
+	if !req.ConsentGiven {
+		return fmt.Errorf("Persetujuan pemrosesan data wajib diberikan untuk membuat janji temu.")
+	}
+	if req.ConsentTextVersion != "" && req.ConsentTextVersion != ConsentTextVersion {
+		return fmt.Errorf("Versi teks persetujuan tidak dikenal.")
 	}
 	if req.AppointmentTime == "" {
 		return fmt.Errorf("Waktu janji temu wajib diisi (RFC3339).")
@@ -1102,7 +1160,7 @@ func (h *BookingHandler) runCheckIn(w http.ResponseWriter, r *http.Request, id, 
 	})
 
 	h.logBookingEvent(r, "appointment.checked_in", "ok",
-		fmt.Sprintf("facility=%s appointment=%s ticket=%s", facilityID, id, res.TicketID))
+		fmt.Sprintf("facility=%s appointment=%s ticket=%s", facilityID, id, res.TicketID), facilityID)
 
 	// Notification outbox trigger (fire-and-forget).
 	h.fireCheckInConfirmation(id, patientPhone, facilityID, res.FormattedNumber)
@@ -1208,7 +1266,7 @@ func (h *BookingHandler) CancelAppointment(w http.ResponseWriter, r *http.Reques
 		// event a forbidden cancel attempt on another patient's owned appointment
 		// leaves no trace in the hash-chained audit log. No PHI is written — the
 		// detail is a fixed string; logBookingEvent derives the actor from context.
-		h.logBookingEvent(r, "appointment.cancel.denied", "denied", "cancel-ownership-check-failed")
+		h.logBookingEvent(r, "appointment.cancel.denied", "denied", "cancel-ownership-check-failed", facilityID)
 		writeError(w, http.StatusForbidden, "Anda tidak berhak membatalkan janji temu ini.")
 		return
 	}
@@ -1253,7 +1311,7 @@ func (h *BookingHandler) CancelAppointment(w http.ResponseWriter, r *http.Reques
 	}
 
 	h.logBookingEvent(r, "appointment.cancelled", "ok",
-		fmt.Sprintf("facility=%s appointment=%s", facilityID, id))
+		fmt.Sprintf("facility=%s appointment=%s", facilityID, id), facilityID)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
@@ -1404,28 +1462,24 @@ func (h *BookingHandler) recordQueueTicket(ctx context.Context, now time.Time, t
 	return err
 }
 
-// logBookingEvent writes an appointment audit event with the actor from the
-// TRUSTED request context (populated by auth.Middleware from the verified JWT),
+// bookingAuditActor derives the audit attribution from the TRUSTED
+// request context (populated by auth.Middleware from the verified JWT),
 // never from the request body or any client header.
 //
 // The appointment endpoints are public/code-only, but the middleware still
-// attaches a real Better Auth citizen actor when one is present. Previously this
-// helper hard-coded ActorType "anonymous" for every event, so an authenticated
-// citizen's booking/check-in/cancel was recorded as anonymous and — for the
-// code-only check-in — became unrecoverable. Deriving the actor here closes that
-// gap without touching ownership logic (booking.go:197-201, :848-852 remain
-// byte-identical): a staff actor still has an empty PatientAccountID, so its
-// appointment stays ownerless; only the audit attribution improves.
-func (h *BookingHandler) logBookingEvent(r *http.Request, action, status, detail string) {
-	if h.audit == nil {
-		return
-	}
-	ctx := r.Context()
+// attaches a real Better Auth citizen actor when one is present. Previously
+// logBookingEvent hard-coded ActorType "anonymous" for every event, so an
+// authenticated citizen's booking/check-in/cancel was recorded as anonymous
+// and — for the code-only check-in — became unrecoverable. Deriving the
+// actor here closes that gap without touching ownership logic
+// (booking.go:197-201, :848-852 remain byte-identical): a staff actor still
+// has an empty PatientAccountID, so its appointment stays ownerless; only
+// the audit attribution improves.
+func bookingAuditActor(ctx context.Context) (actorType, actorUserID string) {
 	actor := identity.ActorFromContext(ctx)
 
 	// Default: no authenticated principal (genuine code-only caller).
-	actorType := "anonymous"
-	actorUserID := ""
+	actorType = "anonymous"
 
 	switch {
 	case actor.Type == identity.ActorUser && actor.AppUserID != "":
@@ -1439,16 +1493,54 @@ func (h *BookingHandler) logBookingEvent(r *http.Request, action, status, detail
 	case actor.Type == identity.ActorSystem:
 		actorType = string(identity.ActorSystem)
 	}
+	return actorType, actorUserID
+}
+
+func (h *BookingHandler) logBookingEvent(r *http.Request, action, status, detail, facilityID string) {
+	if h.audit == nil {
+		return
+	}
+	ctx := r.Context()
+	actorType, actorUserID := bookingAuditActor(ctx)
 
 	h.audit.LogEvent(ctx, audit.Event{
 		Action:       action,
 		ResourceType: "appointment",
+		FacilityID:   facilityID,
 		ActorType:    actorType,
 		ActorUserID:  actorUserID,
 		RequestID:    identity.RequestIDFromContext(ctx),
 		Metadata: audit.SanitizeMetadata(map[string]any{
 			"status": status,
 			"detail": detail,
+		}),
+	})
+}
+
+// logConsentEvent writes a consent-ledger audit event (P-18). The
+// resource is the consent row itself (ResourceID = consent id); the
+// appointment travels in the metadata so the reader can follow it
+// without a join. No phone is ever written here — the ledger already
+// holds it, and the audit stream must not duplicate PII.
+func (h *BookingHandler) logConsentEvent(r *http.Request, action, consentID, appointmentID, textVersion, facilityID string) {
+	if h.audit == nil {
+		return
+	}
+	ctx := r.Context()
+	actorType, actorUserID := bookingAuditActor(ctx)
+
+	h.audit.LogEvent(ctx, audit.Event{
+		Action:       action,
+		ResourceType: "consent",
+		ResourceID:   consentID,
+		FacilityID:   facilityID,
+		ActorType:    actorType,
+		ActorUserID:  actorUserID,
+		RequestID:    identity.RequestIDFromContext(ctx),
+		Metadata: audit.SanitizeMetadata(map[string]any{
+			"status":         "ok",
+			"appointment_id": appointmentID,
+			"text_version":   textVersion,
 		}),
 	})
 }

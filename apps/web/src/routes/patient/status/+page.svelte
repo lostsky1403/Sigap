@@ -11,8 +11,9 @@
 	import Icon from '$lib/ui/Icon.svelte';
 	import { lookupPatientStatus } from '$lib/api/endpoints/public';
 	import { cancelAppointmentByCode } from '$lib/api/endpoints/citizen';
+	import { withdrawConsent } from '$lib/api/endpoints/patient';
 	import type { ApiResult } from '$lib/api/client';
-	import { isAbort } from '$lib/api/errors';
+	import { describe, isAbort } from '$lib/api/errors';
 	import type { PatientStatus } from '$lib/api/types/api';
 	import { createPolling, DEFAULT_POLL_INTERVAL_MS } from '$lib/domain/polling';
 	import { formatRelativeTime } from '$lib/domain/format';
@@ -21,6 +22,7 @@
 		isTerminalPatientStatus,
 		normalizeLookupCode,
 		validateLookupCode,
+		validatePhone,
 		visitGuidance,
 		visitProgressFrom
 	} from '$lib/citizen/citizenFlow';
@@ -397,6 +399,72 @@
 		cancelOpen = false;
 		cancelling = false;
 	}
+
+	/*
+	 * P-18: withdraw the booking consent for the visit on screen.
+	 *
+	 * The proof is the same two facts as the claim — the resolved code
+	 * plus the phone used at booking — so a stranger who shoulder-surfed
+	 * the code alone cannot withdraw someone else's consent. The phone
+	 * is asked for inside the dialog, and the code is `resolvedCode`
+	 * (captured at lookup time), never the editable field.
+	 *
+	 * Withdrawal stops FUTURE notification sends only. It does not
+	 * delete the appointment and does not undo processing that already
+	 * happened — the dialog says so, because "tarik persetujuan" reads
+	 * like a delete and it is not one.
+	 */
+	let withdrawOpen = false;
+	let withdrawing = false;
+	let withdrawPhone = '';
+	let withdrawPhoneError = '';
+	let withdrawError = '';
+	let withdrawn = false;
+
+	/** Opens the withdraw dialog, clearing any earlier inline refusal. */
+	function openWithdraw() {
+		withdrawError = '';
+		withdrawPhoneError = '';
+		withdrawOpen = true;
+	}
+
+	/** Closes the withdraw dialog. Guarded so a close during the request is a no-op. */
+	function closeWithdraw() {
+		if (withdrawing) return;
+		withdrawOpen = false;
+	}
+
+	async function confirmWithdraw() {
+		if (withdrawing) return;
+		withdrawPhoneError = validatePhone(withdrawPhone);
+		if (withdrawPhoneError) return;
+		withdrawing = true;
+		withdrawError = '';
+
+		const outcome = await withdrawConsent(resolvedCode, withdrawPhone);
+
+		if (outcome.ok) {
+			withdrawn = true;
+			withdrawOpen = false;
+			withdrawing = false;
+			withdrawPhone = '';
+			return;
+		}
+
+		if (isAbort(outcome.error)) {
+			withdrawing = false;
+			return;
+		}
+
+		// The server's message is honest here by construction: 403 names
+		// the phone mismatch, 404 names the unknown code or the
+		// pre-P-18 appointment with no consent row. describe() returns it
+		// verbatim; only transport/unknown failures get the generic line.
+		// The second argument is `false` because this page is an anonymous
+		// code lookup — there is no session to report about.
+		withdrawError = describe(outcome.error, false);
+		withdrawing = false;
+	}
 </script>
 
 <svelte:head>
@@ -527,6 +595,26 @@
 					{/if}
 
 					<!--
+						P-18: withdraw the booking consent for this visit.
+						Offered for any found visit, not only a scheduled
+						one: consent withdrawal is independent of visit
+						state — it stops future reminder sends, and the
+						server never refuses it by appointment status.
+						Hidden once withdrawn: the handler is idempotent,
+						so a second click would only re-answer 200.
+					-->
+					{#if !withdrawn}
+						<div class="sigap-status__withdraw" data-testid="withdraw-consent">
+							<Button variant="ghost" onClick={openWithdraw}>Tarik persetujuan data</Button>
+						</div>
+					{:else}
+						<p class="sigap-status__withdraw-success" role="status">
+							Persetujuan pemrosesan data untuk janji ini sudah ditarik. Pengingat
+							kunjungan tidak akan dikirim lagi; janji temu Anda tetap berlaku.
+						</p>
+					{/if}
+
+					<!--
 						P-14: link the visit this code found into the citizen's
 						account. The code rides in the query only for the
 						navigation — the Janji Saya page moves it into the
@@ -626,6 +714,52 @@
 					</Button>
 					<Button variant="danger" onClick={confirmCancel} disabled={cancelling}>
 						{cancelling ? 'Membatalkan…' : 'Ya, batalkan'}
+					</Button>
+				</svelte:fragment>
+			</Dialog>
+
+			<!--
+				P-18: the consent withdrawal confirmation. The phone is the
+				second fact: the code alone never withdraws, and the dialog
+				asks for the number used at booking. The description states
+				what withdrawal does NOT do (it is not a delete), because
+				"Tarik persetujuan" reads like one.
+			-->
+			<Dialog
+				open={withdrawOpen}
+				title="Tarik persetujuan pemrosesan data?"
+				description="Pengingat kunjungan untuk janji ini tidak akan dikirim lagi. Janji temu Anda tetap berlaku dan tidak dihapus — penarikan hanya menghentikan pengiriman selanjutnya."
+				onClose={closeWithdraw}
+				closeLabel="Tutup dialog"
+			>
+				<Field
+					id="sigap-withdraw-phone"
+					label="Nomor HP saat booking"
+					required
+					error={withdrawPhoneError}
+					helper="Nomor yang sama dengan yang dipakai saat membuat janji temu."
+				>
+					<Input
+						id="sigap-withdraw-phone"
+						bind:value={withdrawPhone}
+						describedBy={withdrawPhoneError ? 'sigap-withdraw-phone-error' : ''}
+						invalid={Boolean(withdrawPhoneError)}
+						placeholder="Contoh: 081234567890"
+						autocomplete="tel"
+						disabled={withdrawing}
+						type="tel"
+						inputmode="tel"
+					/>
+				</Field>
+				{#if withdrawError}
+					<p class="sigap-status__withdraw-error" role="alert">{withdrawError}</p>
+				{/if}
+				<svelte:fragment slot="footer">
+					<Button variant="secondary" onClick={closeWithdraw} disabled={withdrawing}>
+						Kembali
+					</Button>
+					<Button variant="danger" onClick={confirmWithdraw} disabled={withdrawing}>
+						{withdrawing ? 'Menarik…' : 'Ya, tarik persetujuan'}
 					</Button>
 				</svelte:fragment>
 			</Dialog>

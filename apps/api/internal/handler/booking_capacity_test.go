@@ -99,6 +99,7 @@ func runConcurrentBookings(t *testing.T, h *BookingHandler, facID, unitID, sched
 				"practitioner_schedule_id": schedID,
 				"patient_display_name":     "Pasien Uji",
 				"patient_phone":            fmt.Sprintf("08120000%04d", idx),
+				"consent_given":            true,
 				"appointment_time":         aptTime,
 			})
 			switch rec.Code {
@@ -201,6 +202,7 @@ func TestBookAppointment_ConcurrentTwoSlots_EachSlotGetsItsSeat(t *testing.T) {
 					"practitioner_schedule_id": schedID,
 					"patient_display_name":     "Pasien Uji",
 					"patient_phone":            fmt.Sprintf("08120001%02d%01d", slotIdx, idx),
+					"consent_given":            true,
 					"appointment_time":         slotTime,
 				})
 				switch rec.Code {
@@ -259,6 +261,7 @@ func TestBookAppointment_DuplicateSamePatientSameDay_Returns409(t *testing.T) {
 		"practitioner_schedule_id": schedID,
 		"patient_display_name":     "Andi",
 		"patient_phone":            "081234567890",
+		"consent_given":            true,
 		"appointment_time":         aptTime,
 	}
 	if rec := bookViaHandler(t, h, body); rec.Code != http.StatusOK {

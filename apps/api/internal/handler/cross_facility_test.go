@@ -90,6 +90,7 @@ func bookingBody(facilityID, serviceUnitID, scheduleID, phone string) map[string
 		"practitioner_schedule_id": scheduleID,
 		"patient_display_name":     "Citizen Patient (synthetic)",
 		"patient_phone":            phone,
+		"consent_given":            true,
 		"appointment_time":         aptTime,
 	}
 }

@@ -570,6 +570,40 @@ export interface NotificationOutboxRow {
 }
 
 /**
+ * One row of the append-only audit log, as the P-18 read endpoint returns
+ * it. The Go handler never serialises the raw IP / user-agent hashes, and
+ * the write path sanitises metadata (audit.Service.sanitizeEvent) so no
+ * patient name, phone, NIK or address ever reaches this row — the page
+ * renders metadata as-is because there is nothing raw left to mask.
+ *
+ * `action_label` is server-side Indonesian; the raw `action` rides along
+ * so an unknown action still shows something instead of a blank cell.
+ */
+export interface AuditEventRow {
+	id: string;
+	occurred_at: string;
+	actor_type: string;
+	actor_user_id?: string;
+	actor_email?: string;
+	action: string;
+	action_label: string;
+	resource_type?: string;
+	resource_id?: string;
+	facility_id?: string;
+	facility_name?: string;
+	metadata?: Record<string, unknown>;
+	event_hash: string;
+}
+
+/** Paged audit list envelope, as returned by GET /api/v1/admin/audit-events. */
+export interface AuditListResponse {
+	data: AuditEventRow[];
+	limit: number;
+	offset: number;
+	total: number;
+}
+
+/**
  * Summary counts. A flat map keyed by status, not a struct.
  *
  * All five keys are always present and zero-filled by ZeroSummary, so the card
