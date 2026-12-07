@@ -130,7 +130,7 @@ type ClaimedAppointment struct {
 // needed to decide it.
 const claimResolveSQL = `
 	SELECT a.id, a.status, a.patient_account_id, a.patient_phone,
-	       a.appointment_time, f.name
+	       a.appointment_time, f.name, a.facility_id
 	FROM appointments a
 	JOIN facilities f ON f.id = a.facility_id
 	WHERE %s`
@@ -269,7 +269,7 @@ func (h *PatientHandler) ClaimAppointment(w http.ResponseWriter, r *http.Request
 	// not a server error.
 	storedPhone, err := normalizePhone(claimed.StoredPhone)
 	if err != nil || storedPhone != phone {
-		h.logPatientEvent(r, "appointment.claim.denied", "denied", "claim-phone-mismatch", "appointment", claimed.ID)
+		h.logPatientEvent(r, "appointment.claim.denied", "denied", "claim-phone-mismatch", "appointment", claimed.ID, claimed.FacilityID)
 		writeError(w, http.StatusForbidden, "Nomor HP tidak cocok dengan data janji temu ini. Gunakan nomor HP yang dipakai saat membuat janji temu.")
 		return
 	}
@@ -282,7 +282,7 @@ func (h *PatientHandler) ClaimAppointment(w http.ResponseWriter, r *http.Request
 			writeJSON(w, http.StatusOK, claimed.response())
 			return
 		}
-		h.logPatientEvent(r, "appointment.claim.denied", "denied", "claim-already-owned", "appointment", claimed.ID)
+		h.logPatientEvent(r, "appointment.claim.denied", "denied", "claim-already-owned", "appointment", claimed.ID, claimed.FacilityID)
 		writeError(w, http.StatusConflict, "Janji temu ini sudah terdaftar pada akun lain.")
 		return
 	}
@@ -304,12 +304,12 @@ func (h *PatientHandler) ClaimAppointment(w http.ResponseWriter, r *http.Request
 		// Lost the race: another claim landed between the resolve and
 		// the update. The only way the guarded UPDATE matches zero rows
 		// is that the row is now owned.
-		h.logPatientEvent(r, "appointment.claim.denied", "denied", "claim-race-lost", "appointment", claimed.ID)
+		h.logPatientEvent(r, "appointment.claim.denied", "denied", "claim-race-lost", "appointment", claimed.ID, claimed.FacilityID)
 		writeError(w, http.StatusConflict, "Janji temu ini sudah terdaftar pada akun lain.")
 		return
 	}
 
-	h.logPatientEvent(r, "appointment.claimed", "ok", "claim-linked", "appointment", claimed.ID)
+	h.logPatientEvent(r, "appointment.claimed", "ok", "claim-linked", "appointment", claimed.ID, claimed.FacilityID)
 	writeJSON(w, http.StatusOK, claimed.response())
 }
 
@@ -416,7 +416,7 @@ func (h *PatientHandler) WithdrawConsent(w http.ResponseWriter, r *http.Request)
 	// fail a legitimate withdrawal.
 	storedPhone, err := normalizePhone(target.StoredPhone)
 	if err != nil || storedPhone != phone {
-		h.logPatientEvent(r, "consent.withdraw.denied", "denied", "withdraw-phone-mismatch", "consent", target.ID)
+		h.logPatientEvent(r, "consent.withdraw.denied", "denied", "withdraw-phone-mismatch", "consent", target.ID, target.FacilityID)
 		writeError(w, http.StatusForbidden, "Nomor HP tidak cocok dengan data janji temu ini. Gunakan nomor HP yang dipakai saat membuat janji temu.")
 		return
 	}
@@ -475,7 +475,7 @@ func (h *PatientHandler) WithdrawConsent(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	h.logPatientEvent(r, "consent.withdrawn", "ok", "withdraw-citizen", "consent", consentID)
+	h.logPatientEvent(r, "consent.withdrawn", "ok", "withdraw-citizen", "consent", consentID, target.FacilityID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"data": map[string]any{
@@ -495,6 +495,7 @@ type claimTarget struct {
 	StoredPhone     string
 	AppointmentTime time.Time
 	FacilityName    string
+	FacilityID      string
 }
 
 // response renders the claim target as the success payload.
@@ -526,7 +527,7 @@ func (h *PatientHandler) resolveClaimTarget(ctx context.Context, query, code str
 		}
 		var storedPhone *string
 		if err := rows.Scan(&target.ID, &target.Status, &target.OwnerAccountID,
-			&storedPhone, &target.AppointmentTime, &target.FacilityName); err != nil {
+			&storedPhone, &target.AppointmentTime, &target.FacilityName, &target.FacilityID); err != nil {
 			return claimTarget{}, err
 		}
 		if storedPhone != nil {
@@ -548,7 +549,7 @@ func (h *PatientHandler) resolveClaimTarget(ctx context.Context, query, code str
 // fixed string — and a nil audit service is a silent no-op. The resource
 // type is a parameter because the portal now writes two kinds of events:
 // appointment events (claim) and consent events (withdrawal).
-func (h *PatientHandler) logPatientEvent(r *http.Request, action, status, detail, resourceType, resourceID string) {
+func (h *PatientHandler) logPatientEvent(r *http.Request, action, status, detail, resourceType, resourceID, facilityID string) {
 	if h.audit == nil {
 		return
 	}
@@ -575,6 +576,7 @@ func (h *PatientHandler) logPatientEvent(r *http.Request, action, status, detail
 		Action:       action,
 		ResourceType: resourceType,
 		ResourceID:   resourceID,
+		FacilityID:   facilityID,
 		ActorType:    actorType,
 		ActorUserID:  actorUserID,
 		RequestID:    identity.RequestIDFromContext(ctx),

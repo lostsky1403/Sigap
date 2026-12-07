@@ -392,13 +392,13 @@ func (h *BookingHandler) BookAppointment(w http.ResponseWriter, r *http.Request)
 
 	// Audit — sanitize: no raw phone
 	h.logBookingEvent(r, "appointment.created", "ok",
-		fmt.Sprintf("facility=%s service_unit=%s schedule=%s", req.FacilityID, req.ServiceUnitID, req.PractitionerScheduleID))
+		fmt.Sprintf("facility=%s service_unit=%s schedule=%s", req.FacilityID, req.ServiceUnitID, req.PractitionerScheduleID), req.FacilityID)
 
 	// P-18: the consent grant itself is audited as its own resource, so
 	// the audit reader can filter resource_type=consent and see every
 	// grant (and, via the withdrawal endpoint, every withdrawal) without
 	// digging through appointment events. No phone in the metadata.
-	h.logConsentEvent(r, "consent.granted", consentID, id, consentVersion)
+	h.logConsentEvent(r, "consent.granted", consentID, id, consentVersion, req.FacilityID)
 
 	// Notification outbox trigger (fire-and-forget). We pass the
 	// booking-id and the patient contact to the enqueue helper; the
@@ -1160,7 +1160,7 @@ func (h *BookingHandler) runCheckIn(w http.ResponseWriter, r *http.Request, id, 
 	})
 
 	h.logBookingEvent(r, "appointment.checked_in", "ok",
-		fmt.Sprintf("facility=%s appointment=%s ticket=%s", facilityID, id, res.TicketID))
+		fmt.Sprintf("facility=%s appointment=%s ticket=%s", facilityID, id, res.TicketID), facilityID)
 
 	// Notification outbox trigger (fire-and-forget).
 	h.fireCheckInConfirmation(id, patientPhone, facilityID, res.FormattedNumber)
@@ -1266,7 +1266,7 @@ func (h *BookingHandler) CancelAppointment(w http.ResponseWriter, r *http.Reques
 		// event a forbidden cancel attempt on another patient's owned appointment
 		// leaves no trace in the hash-chained audit log. No PHI is written — the
 		// detail is a fixed string; logBookingEvent derives the actor from context.
-		h.logBookingEvent(r, "appointment.cancel.denied", "denied", "cancel-ownership-check-failed")
+		h.logBookingEvent(r, "appointment.cancel.denied", "denied", "cancel-ownership-check-failed", facilityID)
 		writeError(w, http.StatusForbidden, "Anda tidak berhak membatalkan janji temu ini.")
 		return
 	}
@@ -1311,7 +1311,7 @@ func (h *BookingHandler) CancelAppointment(w http.ResponseWriter, r *http.Reques
 	}
 
 	h.logBookingEvent(r, "appointment.cancelled", "ok",
-		fmt.Sprintf("facility=%s appointment=%s", facilityID, id))
+		fmt.Sprintf("facility=%s appointment=%s", facilityID, id), facilityID)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
@@ -1496,7 +1496,7 @@ func bookingAuditActor(ctx context.Context) (actorType, actorUserID string) {
 	return actorType, actorUserID
 }
 
-func (h *BookingHandler) logBookingEvent(r *http.Request, action, status, detail string) {
+func (h *BookingHandler) logBookingEvent(r *http.Request, action, status, detail, facilityID string) {
 	if h.audit == nil {
 		return
 	}
@@ -1506,6 +1506,7 @@ func (h *BookingHandler) logBookingEvent(r *http.Request, action, status, detail
 	h.audit.LogEvent(ctx, audit.Event{
 		Action:       action,
 		ResourceType: "appointment",
+		FacilityID:   facilityID,
 		ActorType:    actorType,
 		ActorUserID:  actorUserID,
 		RequestID:    identity.RequestIDFromContext(ctx),
@@ -1521,7 +1522,7 @@ func (h *BookingHandler) logBookingEvent(r *http.Request, action, status, detail
 // appointment travels in the metadata so the reader can follow it
 // without a join. No phone is ever written here — the ledger already
 // holds it, and the audit stream must not duplicate PII.
-func (h *BookingHandler) logConsentEvent(r *http.Request, action, consentID, appointmentID, textVersion string) {
+func (h *BookingHandler) logConsentEvent(r *http.Request, action, consentID, appointmentID, textVersion, facilityID string) {
 	if h.audit == nil {
 		return
 	}
@@ -1532,6 +1533,7 @@ func (h *BookingHandler) logConsentEvent(r *http.Request, action, consentID, app
 		Action:       action,
 		ResourceType: "consent",
 		ResourceID:   consentID,
+		FacilityID:   facilityID,
 		ActorType:    actorType,
 		ActorUserID:  actorUserID,
 		RequestID:    identity.RequestIDFromContext(ctx),

@@ -115,7 +115,7 @@ func (h *NotificationsHandler) ListNotifications(w http.ResponseWriter, r *http.
 			detail = "scope resolution failed"
 			status = "error"
 		}
-		h.log(actor, "notification.list", status, detail)
+		h.log(actor, "notification.list", status, detail, "")
 		return
 	}
 
@@ -128,34 +128,42 @@ func (h *NotificationsHandler) ListNotifications(w http.ResponseWriter, r *http.
 		}
 	}
 
+	// Single-facility audit attribution: the effective facility set is
+	// exactly one facility — either an honoured ?facility_id= filter or a
+	// single-facility read set. Anything wider (or unrestricted) stays "".
+	listFacilityID := ""
+	if !unrestricted && len(facilityIDs) == 1 {
+		listFacilityID = facilityIDs[0].String()
+	}
+
 	status := r.URL.Query().Get("status")
 	if status != "" && !isAllowedStatus(status) {
 		writeError(w, http.StatusBadRequest, "Status tidak valid.")
-		h.log(actor, "notification.list", "error", "invalid status")
+		h.log(actor, "notification.list", "error", "invalid status", listFacilityID)
 		return
 	}
 	channel := r.URL.Query().Get("channel")
 	if channel != "" && !isAllowedChannel(channel) {
 		writeError(w, http.StatusBadRequest, "Channel tidak valid.")
-		h.log(actor, "notification.list", "error", "invalid channel")
+		h.log(actor, "notification.list", "error", "invalid channel", listFacilityID)
 		return
 	}
 	templateKey := strings.TrimSpace(r.URL.Query().Get("template_key"))
 	if len(templateKey) > 128 {
 		writeError(w, http.StatusBadRequest, "template_key terlalu panjang (maks 128 karakter).")
-		h.log(actor, "notification.list", "error", "template_key too long")
+		h.log(actor, "notification.list", "error", "template_key too long", listFacilityID)
 		return
 	}
 	createdFrom, err := parseOptionalTime(r, "created_from")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
-		h.log(actor, "notification.list", "error", "invalid created_from")
+		h.log(actor, "notification.list", "error", "invalid created_from", listFacilityID)
 		return
 	}
 	createdTo, err := parseOptionalTime(r, "created_to")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
-		h.log(actor, "notification.list", "error", "invalid created_to")
+		h.log(actor, "notification.list", "error", "invalid created_to", listFacilityID)
 		return
 	}
 
@@ -171,7 +179,7 @@ func (h *NotificationsHandler) ListNotifications(w http.ResponseWriter, r *http.
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal mengambil data notifikasi.")
-		h.log(actor, "notification.list", "error", err.Error())
+		h.log(actor, "notification.list", "error", err.Error(), listFacilityID)
 		return
 	}
 
@@ -214,7 +222,7 @@ func (h *NotificationsHandler) ListNotifications(w http.ResponseWriter, r *http.
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": responses})
-	h.log(actor, "notification.list", "ok", fmt.Sprintf("count=%d", len(responses)))
+	h.log(actor, "notification.list", "ok", fmt.Sprintf("count=%d", len(responses)), listFacilityID)
 }
 
 // notificationListItem is a listed notification plus its per-row affordance.
@@ -299,7 +307,7 @@ func (h *NotificationsHandler) GetNotificationSummary(w http.ResponseWriter, r *
 			detail = "scope resolution failed"
 			status = "error"
 		}
-		h.log(actor, "notification.summary", status, detail)
+		h.log(actor, "notification.summary", status, detail, "")
 		return
 	}
 
@@ -318,11 +326,11 @@ func (h *NotificationsHandler) GetNotificationSummary(w http.ResponseWriter, r *
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal mengambil ringkasan notifikasi.")
-		h.log(actor, "notification.summary", "error", err.Error())
+		h.log(actor, "notification.summary", "error", err.Error(), "")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": counts})
-	h.log(actor, "notification.summary", "ok", "")
+	h.log(actor, "notification.summary", "ok", "", "")
 }
 
 // readSetContains reports whether a facility survived the scope AND
@@ -402,28 +410,28 @@ func (h *NotificationsHandler) GetNotification(w http.ResponseWriter, r *http.Re
 	id, ok := extractNotificationID(r.URL.Path)
 	if !ok {
 		writeError(w, http.StatusBadRequest, "ID notifikasi tidak valid.")
-		h.log(actor, "notification.get", "error", "invalid id")
+		h.log(actor, "notification.get", "error", "invalid id", "")
 		return
 	}
 	row, err := h.svc.GetByID(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, notification.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "Notifikasi tidak ditemukan.")
-			h.log(actor, "notification.get", "error", "not found")
+			h.log(actor, "notification.get", "error", "not found", "")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "Gagal mengambil notifikasi.")
-		h.log(actor, "notification.get", "error", err.Error())
+		h.log(actor, "notification.get", "error", err.Error(), "")
 		return
 	}
 	liveActor, scope, _ := h.readSet(r, actor, "notification.read")
 	if decision := auth.AuthorizeFacilityRead(liveActor, scope, "notification.read", row.FacilityID); !decision.Allowed {
 		writeError(w, http.StatusNotFound, "Notifikasi tidak ditemukan.")
-		h.log(actor, "notification.get", "forbidden", decision.Reason)
+		h.log(actor, "notification.get", "forbidden", decision.Reason, facilityIDString(row.FacilityID))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": row})
-	h.log(actor, "notification.get", "ok", "")
+	h.log(actor, "notification.get", "ok", "", facilityIDString(row.FacilityID))
 }
 
 // RetryNotification handles POST /api/v1/admin/notifications/{id}/retry.
@@ -434,24 +442,24 @@ func (h *NotificationsHandler) RetryNotification(w http.ResponseWriter, r *http.
 	id, ok := extractNotificationID(r.URL.Path)
 	if !ok {
 		writeError(w, http.StatusBadRequest, "ID notifikasi tidak valid.")
-		h.log(actor, "notification.retry", "error", "invalid id")
+		h.log(actor, "notification.retry", "error", "invalid id", "")
 		return
 	}
 	row, err := h.svc.GetByID(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, notification.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "Notifikasi tidak ditemukan.")
-			h.log(actor, "notification.retry", "error", "not found")
+			h.log(actor, "notification.retry", "error", "not found", "")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "Gagal mengambil notifikasi.")
-		h.log(actor, "notification.retry", "error", err.Error())
+		h.log(actor, "notification.retry", "error", err.Error(), "")
 		return
 	}
 	scope := auth.FacilityScopeForActor(r.Context(), actor, h.scopeResolver)
 	if !auth.FacilityScopeResultAllowsOptional(scope, row.FacilityID) {
 		writeError(w, http.StatusNotFound, "Notifikasi tidak ditemukan.")
-		h.log(actor, "notification.retry", "forbidden", "out_of_scope")
+		h.log(actor, "notification.retry", "forbidden", "out_of_scope", facilityIDString(row.FacilityID))
 		return
 	}
 	// Scope alone is not enough: notification.manage must be held at the
@@ -460,28 +468,31 @@ func (h *NotificationsHandler) RetryNotification(w http.ResponseWriter, r *http.
 	if row.FacilityID != nil {
 		if decision := auth.AuthorizeFacilityMutation(actor, scope, "notification.manage", *row.FacilityID); !decision.Allowed {
 			writeError(w, http.StatusNotFound, "Notifikasi tidak ditemukan.")
-			h.log(actor, "notification.retry", "forbidden", decision.Reason)
+			h.log(actor, "notification.retry", "forbidden", decision.Reason, facilityIDString(row.FacilityID))
 			return
 		}
 	}
+
+	// Captured before Retry: a failed Retry may return a zero row.
+	retryFacilityID := facilityIDString(row.FacilityID)
 
 	row, err = h.svc.Retry(r.Context(), id)
 	if err != nil {
 		switch {
 		case errors.Is(err, notification.ErrNotFound):
 			writeError(w, http.StatusNotFound, "Notifikasi tidak ditemukan.")
-			h.log(actor, "notification.retry", "error", "not found")
+			h.log(actor, "notification.retry", "error", "not found", retryFacilityID)
 		case errors.Is(err, notification.ErrInvalidState):
 			writeError(w, http.StatusConflict, "Retry tidak diizinkan untuk status saat ini.")
-			h.log(actor, "notification.retry", "conflict", "invalid state")
+			h.log(actor, "notification.retry", "conflict", "invalid state", retryFacilityID)
 		default:
 			writeError(w, http.StatusInternalServerError, "Gagal melakukan retry.")
-			h.log(actor, "notification.retry", "error", err.Error())
+			h.log(actor, "notification.retry", "error", err.Error(), retryFacilityID)
 		}
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": row})
-	h.log(actor, "notification.retry", "ok", "")
+	h.log(actor, "notification.retry", "ok", "", retryFacilityID)
 }
 
 // CancelNotification handles POST /api/v1/admin/notifications/{id}/cancel.
@@ -492,24 +503,24 @@ func (h *NotificationsHandler) CancelNotification(w http.ResponseWriter, r *http
 	id, ok := extractNotificationID(r.URL.Path)
 	if !ok {
 		writeError(w, http.StatusBadRequest, "ID notifikasi tidak valid.")
-		h.log(actor, "notification.cancel", "error", "invalid id")
+		h.log(actor, "notification.cancel", "error", "invalid id", "")
 		return
 	}
 	row, err := h.svc.GetByID(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, notification.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "Notifikasi tidak ditemukan.")
-			h.log(actor, "notification.cancel", "error", "not found")
+			h.log(actor, "notification.cancel", "error", "not found", "")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "Gagal mengambil notifikasi.")
-		h.log(actor, "notification.cancel", "error", err.Error())
+		h.log(actor, "notification.cancel", "error", err.Error(), "")
 		return
 	}
 	scope := auth.FacilityScopeForActor(r.Context(), actor, h.scopeResolver)
 	if !auth.FacilityScopeResultAllowsOptional(scope, row.FacilityID) {
 		writeError(w, http.StatusNotFound, "Notifikasi tidak ditemukan.")
-		h.log(actor, "notification.cancel", "forbidden", "out_of_scope")
+		h.log(actor, "notification.cancel", "forbidden", "out_of_scope", facilityIDString(row.FacilityID))
 		return
 	}
 	// Scope alone is not enough: notification.manage must be held at the
@@ -518,28 +529,31 @@ func (h *NotificationsHandler) CancelNotification(w http.ResponseWriter, r *http
 	if row.FacilityID != nil {
 		if decision := auth.AuthorizeFacilityMutation(actor, scope, "notification.manage", *row.FacilityID); !decision.Allowed {
 			writeError(w, http.StatusNotFound, "Notifikasi tidak ditemukan.")
-			h.log(actor, "notification.cancel", "forbidden", decision.Reason)
+			h.log(actor, "notification.cancel", "forbidden", decision.Reason, facilityIDString(row.FacilityID))
 			return
 		}
 	}
+
+	// Captured before Cancel: a failed Cancel may return a zero row.
+	cancelFacilityID := facilityIDString(row.FacilityID)
 
 	row, err = h.svc.Cancel(r.Context(), id)
 	if err != nil {
 		switch {
 		case errors.Is(err, notification.ErrNotFound):
 			writeError(w, http.StatusNotFound, "Notifikasi tidak ditemukan.")
-			h.log(actor, "notification.cancel", "error", "not found")
+			h.log(actor, "notification.cancel", "error", "not found", cancelFacilityID)
 		case errors.Is(err, notification.ErrInvalidState):
 			writeError(w, http.StatusConflict, "Cancel tidak diizinkan untuk status saat ini.")
-			h.log(actor, "notification.cancel", "conflict", "invalid state")
+			h.log(actor, "notification.cancel", "conflict", "invalid state", cancelFacilityID)
 		default:
 			writeError(w, http.StatusInternalServerError, "Gagal melakukan cancel.")
-			h.log(actor, "notification.cancel", "error", err.Error())
+			h.log(actor, "notification.cancel", "error", err.Error(), cancelFacilityID)
 		}
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": row})
-	h.log(actor, "notification.cancel", "ok", "")
+	h.log(actor, "notification.cancel", "ok", "", cancelFacilityID)
 }
 
 // NotificationsRouter dispatches /api/v1/admin/notifications/* to the
@@ -645,10 +659,13 @@ func parseNotificationIDFromTail(rest string) (uuid.UUID, bool) {
 }
 
 // log writes a sanitised audit event for a notification admin action.
+// facilityID is the single facility the event belongs to, or "" (NULL)
+// when no single facility is known (multi-facility lists, the summary,
+// and events that fail before the row is resolved).
 // Metadata keys are restricted to the safe set documented in the spec;
 // raw contact, recipient hash, patient display name, and message body
 // MUST NEVER appear here.
-func (h *NotificationsHandler) log(actor identity.Actor, action, status, detail string) {
+func (h *NotificationsHandler) log(actor identity.Actor, action, status, detail, facilityID string) {
 	if h.audit == nil {
 		return
 	}
@@ -661,6 +678,7 @@ func (h *NotificationsHandler) log(actor identity.Actor, action, status, detail 
 	h.audit.LogEvent(context.Background(), audit.Event{
 		Action:       action,
 		ResourceType: "notification",
+		FacilityID:   facilityID,
 		ActorType:    string(actor.Type),
 		ActorUserID:  actor.AuditUserID(),
 		Metadata:     audit.SanitizeMetadata(metadata),

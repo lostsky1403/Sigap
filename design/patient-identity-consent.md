@@ -214,16 +214,25 @@ is a pure function over synthetic identifiers.
   with every decision — allow or deny — capturing the request as stated
   (actor, subject, facility, organization, purpose, resource category), the
   evaluation instant, and the outcome (see §3).
-- **RUNNING (P-18).** The audit log is now READABLE: `GET
-  /api/v1/admin/audit-events` (gated on `audit.read`, super_admin only) with
-  filters and server-side Indonesian action labels, plus the `/admin/audit`
-  page (linked from the admin dashboard, not the sidebar — the admin nav
-  contract is frozen at 8 destinations). Booking consent decisions are now
-  emitted into the stream: `consent.granted` at booking and
-  `consent.withdrawn` at withdrawal, each with the appointment id and text
-  version in metadata. Reading the log is itself audited (`audit.list`).
-  The clinical evaluator `AuditEvent` (per-`Grant` emission) is still
-  DESIGN-ONLY: the evaluator has no clinical call site.
+- **RUNNING (P-18 follow-up).** Every facility-scoped audit write now
+  threads `facility_id` explicitly into the event (helper
+  `facilityIDString(*uuid.UUID)` in `apps/api/internal/handler/`; empty
+  string → NULL via `audit.Service`). Filled: `facility.*`,
+  `schedule.*`, `service_unit.*`, `practitioner.*`, `queue.read` /
+  `queue.status_updated`, `appointment.*` (admin + booking + claim +
+  withdraw), `consent.granted` / `consent.withdrawn`, and notification
+  get/retry/cancel/list (list only when the effective set is exactly one
+  facility). Deliberately NULL: all multi-facility lists without a single
+  filter, `user.*`, `organization.*`, `audit.list`, `authz.denied`,
+  `notification.summary`, and any event that fails before its facility is
+  known. Only a real `facilities(id)` UUID may be threaded — never a
+  schedule, appointment, or practitioner id. Consequence: the
+  `?facility_id=` filter only matches events written AFTER this fix went
+  live; pre-existing rows keep their NULL (append-only, no backfill).
+  Pinned by `TestAuditFacilityID_Threaded` in
+  `apps/api/internal/handler/audit_facility_test.go`. The clinical evaluator
+  `AuditEvent` (per-`Grant` emission) is still DESIGN-ONLY: the evaluator
+  has no clinical call site.
 - **DESIGN-ONLY (PROPOSED).** Emitting that *consent* `AuditEvent` into the
   `audit_events` stream — per the `Grant` evaluated — is designed, not wired.
   Same for break-glass: every emergency allow must produce an audit event

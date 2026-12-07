@@ -91,7 +91,7 @@ func (h *AdminHandler) ListScheduleOptions(w http.ResponseWriter, r *http.Reques
 	actor := identity.ActorFromContext(r.Context())
 	if h.pool == nil {
 		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
-		h.logScheduleAccess(r, actor, "schedule.options", "error", "nil pool")
+		h.logScheduleAccess(r, actor, "schedule.options", "error", "nil pool", "")
 		return
 	}
 
@@ -115,14 +115,14 @@ func (h *AdminHandler) ListScheduleOptions(w http.ResponseWriter, r *http.Reques
 			"success": true,
 			"data":    scheduleOptionsResponse{Facilities: []scheduleOptionFacility{}},
 		})
-		h.logScheduleAccess(r, actor, "schedule.options", status, detail)
+		h.logScheduleAccess(r, actor, "schedule.options", status, detail, "")
 		return
 	}
 
 	facilities, err := h.loadScheduleOptionFacilities(ctx, manageSet)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal mengambil pilihan jadwal.")
-		h.logScheduleAccess(r, actor, "schedule.options", "error", err.Error())
+		h.logScheduleAccess(r, actor, "schedule.options", "error", err.Error(), "")
 		return
 	}
 
@@ -130,7 +130,7 @@ func (h *AdminHandler) ListScheduleOptions(w http.ResponseWriter, r *http.Reques
 		"success": true,
 		"data":    scheduleOptionsResponse{Facilities: facilities},
 	})
-	h.logScheduleAccess(r, actor, "schedule.options", "ok", fmt.Sprintf("count=%d", len(facilities)))
+	h.logScheduleAccess(r, actor, "schedule.options", "ok", fmt.Sprintf("count=%d", len(facilities)), "")
 }
 
 // loadScheduleOptionFacilities reads the manageable facilities and their service
