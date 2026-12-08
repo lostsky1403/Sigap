@@ -46,6 +46,20 @@ services:
       - ssl_cert_file=/certs/server.crt
       - -c
       - ssl_key_file=/certs/server.key
+      - -c
+      - log_lock_waits=on
+      - -c
+      - log_min_duration_statement=1000
+      # DEFECT 2 (8 Dec 2026): the lock holder behind a 10 s lock-wait
+      # timeout was never identified, because lock waits were not
+      # logged and slow statements were invisible (log_lock_waits off,
+      # log_min_duration_statement -1, no pg_stat_statements). These
+      # two settings make the next lock-wait incident diagnosable from
+      # the Postgres log alone. 1 s keeps the log quiet in normal
+      # operation; anything slower is worth a line. This file is the
+      # local/dev compose — if production runs Postgres from a
+      # different invocation, apply the same two settings there (see
+      # the PR body for the manual ALTER SYSTEM form).
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-sigap}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (copy from .env.example)}

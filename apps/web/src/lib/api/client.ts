@@ -21,10 +21,63 @@ export interface ApiFetchOptions {
 	body?: unknown;
 	/** Aborts the request; the resulting error is `aborted`, not a failure. */
 	signal?: AbortSignal;
+	/**
+	 * Bounds the wait in milliseconds. Defaults to API_FETCH_TIMEOUT_MS.
+	 * A request that exceeds it fails as `timeout`, never as an endless
+	 * spinner — DEFECT 2 (8 Dec 2026) showed the audit page stuck on
+	 * "Memuat data" for 90+ s because no layer in the chain had a
+	 * timeout at all.
+	 */
+	timeoutMs?: number;
 	/** Query parameters. Omitted keys are not sent, so no empty `?flag=`. */
 	query?: Record<string, string | number | boolean | undefined | null>;
 	/** Extra request headers. Content-Type is set automatically for a body. */
 	headers?: Record<string, string>;
+}
+
+/**
+ * Default client-side budget for one API call: 20 s.
+ *
+ * Deliberately longer than the proxy's 15 s budget, so a slow upstream
+ * is cut by the proxy first and answers 504 — with the server-side
+ * reason — instead of the browser aborting first. This 20 s is only
+ * the backstop for the proxy itself stalling (SvelteKit server stuck,
+ * network to the proxy dead), which the proxy's timer cannot see.
+ */
+export const API_FETCH_TIMEOUT_MS = 20_000;
+
+/**
+ * Combines a caller-provided abort signal with a timeout into one
+ * signal for fetch, and reports which one fired.
+ *
+ * A manual AbortController rather than AbortSignal.any: `any` is
+ * Baseline 2024 and missing from older browsers, while this works
+ * everywhere fetch does. The timeout also bounds a stalled body
+ * read, because aborting the signal rejects the body stream.
+ */
+function combineSignalWithTimeout(
+	signal: AbortSignal | undefined,
+	timeoutMs: number
+): { signal: AbortSignal; timedOut: () => boolean; cleanup: () => void } {
+	const controller = new AbortController();
+	let timedOut = false;
+	const onCallerAbort = () => controller.abort();
+	if (signal) {
+		if (signal.aborted) controller.abort();
+		else signal.addEventListener('abort', onCallerAbort, { once: true });
+	}
+	const timer = setTimeout(() => {
+		timedOut = true;
+		controller.abort();
+	}, timeoutMs);
+	return {
+		signal: controller.signal,
+		timedOut: () => timedOut,
+		cleanup: () => {
+			clearTimeout(timer);
+			signal?.removeEventListener('abort', onCallerAbort);
+		}
+	};
 }
 
 /**
@@ -119,7 +172,7 @@ export async function apiFetch<T>(
 	path: string,
 	options: ApiFetchOptions = {}
 ): Promise<ApiResult<T>> {
-	const { method = 'GET', body, signal, query, headers = {} } = options;
+	const { method = 'GET', body, signal, timeoutMs = API_FETCH_TIMEOUT_MS, query, headers = {} } = options;
 	const url = buildUrl(path, query);
 
 	const requestHeaders: Record<string, string> = { Accept: 'application/json', ...headers };
@@ -137,7 +190,10 @@ export async function apiFetch<T>(
 		}
 	}
 
+	const timeout = combineSignalWithTimeout(signal, timeoutMs);
 	let response: Response;
+	let parsed: unknown;
+	let malformed: boolean;
 	try {
 		response = await fetch(url, {
 			method,
@@ -145,9 +201,24 @@ export async function apiFetch<T>(
 			body: payload,
 			// Same-origin: the session cookie rides along and nothing else does.
 			credentials: 'same-origin',
-			signal
+			signal: timeout.signal
 		});
+		// Inside the same try: the timeout also bounds a body that
+		// stalls after the headers arrived.
+		({ body: parsed, malformed } = await readBody(response));
+		// A fetch that ignores the abort signal can still resolve
+		// after the budget ran out. The deadline is the deadline:
+		// a late answer is a timeout, not a success.
+		if (timeout.timedOut()) {
+			return { ok: false, error: { kind: 'timeout', status: 0, message: '' } };
+		}
 	} catch (cause) {
+		// The timeout fired: the request is a `timeout`, not an
+		// `aborted` — the caller did not cancel anything, the budget
+		// ran out, and the page must show that honestly.
+		if (timeout.timedOut()) {
+			return { ok: false, error: { kind: 'timeout', status: 0, message: '' } };
+		}
 		// An abort is a deliberate cancellation, not a failure to report. It gets
 		// its own kind so a route can ignore it instead of showing a scary error.
 		if (cause instanceof DOMException && cause.name === 'AbortError') {
@@ -160,9 +231,9 @@ export async function apiFetch<T>(
 			ok: false,
 			error: { kind: 'network', status: 0, message: '', body: cause }
 		};
+	} finally {
+		timeout.cleanup();
 	}
-
-	const { body: parsed, malformed } = await readBody(response);
 
 	if (!response.ok) {
 		return { ok: false, error: errorResult(response.status, parsed) };

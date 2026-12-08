@@ -23,6 +23,7 @@ export type ApiErrorKind =
 	| 'rate_limited'
 	| 'server'
 	| 'network'
+	| 'timeout'
 	| 'aborted'
 	| 'unknown';
 
@@ -56,7 +57,7 @@ export function isAbort(error: ApiError): boolean {
 
 /** True for failures caused by the network or transport, not by the server. */
 export function isTransport(error: ApiError): boolean {
-	return error.kind === 'network' || error.kind === 'aborted';
+	return error.kind === 'network' || error.kind === 'timeout' || error.kind === 'aborted';
 }
 
 /**
@@ -86,7 +87,12 @@ export function isPermissionDenied(error: ApiError, hasSession: boolean): boolea
 
 /** True when the request never completed, so retrying is reasonable. */
 export function isRetryable(error: ApiError): boolean {
-	return error.kind === 'network' || error.kind === 'server' || error.kind === 'rate_limited';
+	return (
+		error.kind === 'network' ||
+		error.kind === 'timeout' ||
+		error.kind === 'server' ||
+		error.kind === 'rate_limited'
+	);
 }
 
 /** Human-readable text for the given session state, used by the state panels. */
@@ -103,6 +109,8 @@ export function describe(error: ApiError, hasSession: boolean): string {
 			return 'Layanan sedang bermasalah. Coba lagi nanti.';
 		case 'network':
 			return 'Tidak dapat terhubung ke server. Periksa koneksi Anda.';
+		case 'timeout':
+			return 'Permintaan ke server habis waktu. Coba lagi.';
 		default:
 			return 'Terjadi kesalahan. Coba lagi.';
 	}
@@ -116,6 +124,10 @@ export function kindForStatus(status: number): ApiErrorKind {
 	if (status === 404) return 'not_found';
 	if (status === 409) return 'conflict';
 	if (status === 429) return 'rate_limited';
+	// 504 is the proxy's timeout envelope (see $lib/server/proxy): the
+	// upstream did not answer inside the proxy budget, so the failure
+	// is a timeout, not a generic server error.
+	if (status === 504) return 'timeout';
 	if (status >= 500) return 'server';
 	return 'unknown';
 }

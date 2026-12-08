@@ -188,11 +188,100 @@ describe('apiFetch error normalization', () => {
 	});
 });
 
+describe('apiFetch timeout', () => {
+	/**
+	 * DEFECT 2 (8 Dec 2026): apiFetch never timed out, so a hung proxy
+	 * left the admin page on "Memuat data" for 90+ s. These tests pin
+	 * the budget: a hang fails fast as `timeout`, and a caller abort
+	 * is still an `aborted`, not a timeout.
+	 */
+
+	/** A fetch that never answers and honours the abort signal. */
+	function hangingFetch(): (url: string, init?: RequestInit) => Promise<Response> {
+		return (_url: string, init?: RequestInit) =>
+			new Promise<Response>((_resolve, reject) => {
+				init?.signal?.addEventListener(
+					'abort',
+					() => reject(new DOMException('The operation was aborted.', 'AbortError')),
+					{ once: true }
+				);
+			});
+	}
+
+	it('a hung request fails as timeout within the budget, not as a hang', async () => {
+		globalThis.fetch = vi.fn(hangingFetch()) as never;
+		const started = Date.now();
+		const result = await apiFetch('/api/v1/admin/audit-events', { timeoutMs: 50 });
+		const elapsedMs = Date.now() - started;
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.error.kind).toBe('timeout');
+			expect(result.error.status).toBe(0);
+			expect(isTransport(result.error)).toBe(true);
+			// A timeout is worth retrying: the server may just have
+			// been busy, and the error state offers the retry.
+			expect(isRetryable(result.error)).toBe(true);
+		}
+		expect(elapsedMs).toBeLessThan(5_000);
+	});
+
+	it('a slow-but-answering request past the budget still times out', async () => {
+		globalThis.fetch = vi.fn(
+			() => new Promise((resolve) => setTimeout(() => resolve(jsonResponse({ success: true, data: [] })), 200))
+		) as never;
+		const result = await apiFetch('/api/v1/admin/audit-events', { timeoutMs: 10 });
+		expect(result.ok).toBe(false);
+		if (!result.ok) expect(result.error.kind).toBe('timeout');
+	});
+
+	it('a caller abort inside the budget is still aborted, not timeout', async () => {
+		const controller = new AbortController();
+		globalThis.fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+			init?.signal?.addEventListener('abort', () => controller.abort(), { once: true });
+			controller.abort();
+			throw new DOMException('aborted', 'AbortError');
+		}) as never;
+		const result = await apiFetch('/api/v1/admin/queues', {
+			signal: controller.signal,
+			timeoutMs: 5_000
+		});
+		expect(result.ok).toBe(false);
+		if (!result.ok) expect(result.error.kind).toBe('aborted');
+	});
+
+	it('negative control: the same hung fetch, without a timeout, never settles', async () => {
+		// The old behaviour, reproduced in miniature: a bare fetch with
+		// no signal stays pending forever. The race proves the mock
+		// really hangs — the `timeout` above comes from apiFetch's
+		// budget, not from the mock giving up.
+		globalThis.fetch = vi.fn(hangingFetch()) as never;
+		const pending = fetch('/api/v1/admin/audit-events');
+		const outcome = await Promise.race([
+			pending.then(() => 'settled' as const),
+			new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 200))
+		]);
+		expect(outcome).toBe('hung');
+	});
+
+	it('maps a 504 from the proxy to timeout', async () => {
+		globalThis.fetch = vi.fn(async () =>
+			jsonResponse({ success: false, error: 'Server membutuhkan waktu terlalu lama.' }, { status: 504 })
+		) as never;
+		const result = await apiFetch('/api/v1/admin/audit-events');
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.error.kind).toBe('timeout');
+			expect(isRetryable(result.error)).toBe(true);
+		}
+	});
+});
+
 describe('error union semantics', () => {
 	it('maps every status the backend can return', () => {
 		expect(kindForStatus(400)).toBe('bad_request');
 		expect(kindForStatus(429)).toBe('rate_limited');
 		expect(kindForStatus(503)).toBe('server');
+		expect(kindForStatus(504)).toBe('timeout');
 		expect(kindForStatus(418)).toBe('unknown');
 	});
 

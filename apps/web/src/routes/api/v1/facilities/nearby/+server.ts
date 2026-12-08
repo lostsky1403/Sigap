@@ -1,6 +1,6 @@
 import type { RequestHandler } from '@sveltejs/kit';
 import { authHeaders } from '$lib/server/auth';
-import { resolveApiBase } from '$lib/server/upstream';
+import { proxyUpstream } from '$lib/server/proxy';
 
 // Proxy GET /api/v1/facilities/nearby to the Go API. The upstream handler
 // reads the facilities table (never a hardcoded list) and returns only rows
@@ -14,22 +14,12 @@ import { resolveApiBase } from '$lib/server/upstream';
 // unchanged, including the 400/503 fail-closed envelopes — the proxy must
 // not invent data or leak internal network detail.
 export const GET: RequestHandler = async (event) => {
-	const resolved = resolveApiBase();
-	if ('unavailable' in resolved) return resolved.unavailable;
-
 	const query = new URL(event.request.url).search;
-	const upstream = await fetch(`${resolved.base}/api/v1/facilities/nearby${query}`, {
+	return proxyUpstream(`/api/v1/facilities/nearby${query}`, {
 		method: 'GET',
 		headers: {
 			'Content-Type': 'application/json',
 			...authHeaders(event)
-		}
-	});
-	const text = await upstream.text();
-	return new Response(text, {
-		status: upstream.status,
-		headers: {
-			'Content-Type': upstream.headers.get('content-type') || 'application/json'
 		}
 	});
 };
