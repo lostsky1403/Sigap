@@ -8,11 +8,16 @@
 	import DataTable from '$lib/ui/DataTable.svelte';
 	import PaginationControls from '$lib/ui/PaginationControls.svelte';
 	import AppointmentRow from '$lib/admin/AppointmentRow.svelte';
+	import AdminAppointmentForm from '$lib/admin/AdminAppointmentForm.svelte';
 	import AdminConfirmDialog from '$lib/admin/AdminConfirmDialog.svelte';
 	import AdminMutationFeedback from '$lib/admin/AdminMutationFeedback.svelte';
+	import CodeDisplay from '$lib/ui/CodeDisplay.svelte';
+	import ForbiddenPanel from '$lib/ui/ForbiddenPanel.svelte';
 	import { ADMIN_PAGE_SIZE, clampPage, pageSlice } from '$lib/admin/paginate';
 	import { RADIUS } from '$lib/design/tokens';
 	import {
+		createAppointment,
+		getAppointmentMutationOptions,
 		listAppointments,
 		listFacilities,
 		listPractitioners,
@@ -22,14 +27,20 @@
 	import { indexBy, facilityName, practitionerName, serviceUnitName } from '$lib/domain/joins';
 	import { APPOINTMENT_STATUS_LABEL } from '$lib/domain/status';
 	import { runAdminMutation } from '$lib/admin/adminMutation';
+	import { mutationFailure } from '$lib/admin/mutationFailure';
+	import { announce } from '$lib/admin/announcer';
+	import { pushToast } from '$lib/admin/toastStore';
 	import { formatDateTime } from '$lib/domain/format';
 	import { isEmptyScope, ORDINARY_EMPTY_DESCRIPTION } from '$lib/admin/readState';
 	import { getSession, subscribeToSession } from '$lib/stores/session';
 	import type {
 		AdminAppointment,
+		AdminAppointmentCreateResult,
+		AdminAppointmentInput,
 		AdminFacility,
 		AdminPractitioner,
 		AdminServiceUnit,
+		AppointmentMutationOptions,
 		AppointmentStatus
 	} from '$lib/api/types/api';
 
@@ -76,6 +87,33 @@
 	let hasSession = getSession().hasSession;
 	let unsubscribeSession: (() => void) | undefined;
 
+	/**
+	 * P-19: the appointment creation affordance.
+	 *
+	 * `mutationOptions` is the server's answer to "which facilities may I
+	 * book for?" — never the read list (see AdminAppointmentForm). The
+	 * create button is gated on it the same way the schedules page gates
+	 * its own: visible while loading (disabled, so nothing shifts), hidden
+	 * only when the read FAILED, and replaced by a capability refusal when
+	 * it succeeded with an empty list.
+	 */
+	let mutationOptions: AppointmentMutationOptions | null = null;
+	let optionsLoading = true;
+	let optionsError: import('$lib/api/errors').ApiError | null = null;
+	let editorOpen = false;
+	let editorRef: AdminAppointmentForm | null = null;
+	let saving = false;
+	let saveError = '';
+	/** The appointment just created, whose check-in code must reach the patient. */
+	let created: AdminAppointmentCreateResult | null = null;
+	/** The patient name for the handover dialog — the create response carries no name. */
+	let createdPatientName = '';
+
+	$: scopeEmpty = facilitiesLoaded && isEmptyScope(facilities);
+	$: capabilityDenied =
+		!optionsLoading && !scopeEmpty && (mutationOptions?.facilities.length ?? 0) === 0;
+	$: editorAvailable = !optionsLoading && (mutationOptions?.facilities.length ?? 0) > 0;
+
 	onDestroy(() => unsubscribeSession?.());
 
 	onMount(async () => {
@@ -85,13 +123,25 @@
 
 		// The four reads are independent, so they are issued together rather than
 		// in sequence. Sequential awaits here would quadruple the time to first
-		// paint for no benefit.
-		const [appointmentResult, facilityResult, unitResult, practitionerResult] = await Promise.all([
-			listAppointments(),
-			listFacilities(),
-			listServiceUnits(),
-			listPractitioners()
-		]);
+		// paint for no benefit. The mutation-options read joins them: it is
+		// independent too, and a failed affordance read must NOT fall back to
+		// the read list (see the note on mutationOptions above).
+		const [appointmentResult, facilityResult, unitResult, practitionerResult, optionsResult] =
+			await Promise.all([
+				listAppointments(),
+				listFacilities(),
+				listServiceUnits(),
+				listPractitioners(),
+				getAppointmentMutationOptions()
+			]);
+
+		if (optionsResult.ok) {
+			mutationOptions = optionsResult.data;
+		} else {
+			mutationOptions = null;
+			optionsError = optionsResult.error;
+		}
+		optionsLoading = false;
 
 		if (appointmentResult.ok) {
 			appointments = appointmentResult.data;
@@ -294,6 +344,56 @@
 	}
 
 	/**
+	 * P-19: create.
+	 *
+	 * This does NOT go through runAdminMutation: that helper returns no
+	 * data, and the created check-in code IS the result — the operator
+	 * must hand it to the patient. The dialog closes only after a
+	 * SUCCESS, and the success dialog that replaces it is the handover:
+	 * no confirmation notification is sent for operator-created
+	 * appointments, so the code must be on screen until the operator
+	 * dismisses it deliberately. A failure keeps the form open with the
+	 * server's own wording — the operator's typed values survive a
+	 * rejection.
+	 */
+	function openCreate() {
+		editorRef?.reset();
+		saveError = '';
+		editorOpen = true;
+	}
+
+	function closeEditor() {
+		editorOpen = false;
+		saveError = '';
+	}
+
+	async function handleCreateSubmit(body: AdminAppointmentInput) {
+		saving = true;
+		saveError = '';
+		const result = await createAppointment(body);
+		saving = false;
+		if (!result.ok) {
+			saveError = mutationFailure(result.error, hasSession).message;
+			return;
+		}
+		await reloadAppointments();
+		announce(
+			`Janji temu ${body.patient_display_name} pada ${formatDateTime(result.data.appointment_time)} dibuat. Kode check-in ${result.data.checkin_code}.`
+		);
+		pushToast(`Janji temu ${body.patient_display_name} dibuat. Sampaikan kode check-in ke pasien.`, {
+			title: 'Janji temu dibuat'
+		});
+		editorOpen = false;
+		created = result.data;
+		createdPatientName = body.patient_display_name;
+	}
+
+	function dismissCreated() {
+		created = null;
+		createdPatientName = '';
+	}
+
+	/**
 	 * The dialog body, naming the appointment and stating the consequence.
 	 *
 	 * A confirmation that does not name its subject is a confirmation of
@@ -322,6 +422,47 @@
 			/>
 		</svelte:fragment>
 	</AdminPageHeader>
+
+	<!--
+		P-19: THE EDITOR ENTRY POINT, gated on a server-provided affordance.
+		Same pattern as the schedules page: the button is visible while
+		loading (disabled, so nothing shifts), hidden only when the
+		affordance read FAILED, and replaced by a capability refusal when
+		it succeeded with an empty list.
+	-->
+	{#if editorAvailable || optionsLoading}
+		<div class="sigap-admin-actions">
+			<button
+				type="button"
+				class="sigap-admin-actions__primary"
+				style:border-radius={RADIUS.control}
+				disabled={optionsLoading}
+				on:click={openCreate}
+			>
+				{optionsLoading ? 'Memuat...' : 'Buat Janji Temu'}
+			</button>
+		</div>
+	{/if}
+
+	{#if capabilityDenied}
+		<ForbiddenPanel
+			title="Tidak dapat membuat janji temu"
+			description="Anda dapat melihat janji temu pada fasilitas dalam lingkup akses Anda, tetapi tidak dapat membuat janji untuk pasien. Hubungi administrator bila Anda merasa ini keliru."
+		/>
+	{/if}
+
+	<!--
+		A failed affordance read. Deliberately NOT a ForbiddenPanel: the
+		request did not succeed, so we do not know what the actor may do,
+		and telling them "access denied" would be asserting something we
+		never established. Nor does it fall back to the read list.
+	-->
+	{#if optionsError}
+		<p class="sigap-admin-inline-error" role="alert">
+			Daftar fasilitas yang dapat dikelola tidak dapat dimuat. Janji temu tetap dapat dibaca,
+			tetapi pembuatan janji tidak tersedia.
+		</p>
+	{/if}
 
 	<AdminToolbar
 		note="Daftar janji temu sudah dibatasi fasilitas dalam lingkup akses Anda. Filter di bawah hanya mempersempit tampilan data yang sudah dimuat."
@@ -452,6 +593,66 @@
 />
 
 <!--
+	P-19: THE CREATE DIALOG.
+
+	The form owns validation; the dialog owns the footer. `saveError` is
+	the server's own wording on a rejected create, kept inline next to
+	the fields the operator can still fix — never a disappearing toast.
+-->
+<AdminConfirmDialog
+	open={editorOpen}
+	title="Buat Janji Temu"
+	description="Buat janji temu atas nama pasien. Kode check-in akan ditampilkan setelah janji dibuat — sampaikan kode itu ke pasien, karena tidak ada notifikasi konfirmasi yang dikirim."
+	confirmLabel={saving ? 'Menyimpan...' : 'Simpan janji temu'}
+	confirmVariant="primary"
+	busy={saving}
+	onCancel={closeEditor}
+	onConfirm={() => editorRef?.submit()}
+>
+	{#if mutationOptions}
+		<AdminAppointmentForm
+			bind:this={editorRef}
+			options={mutationOptions}
+			optionsLoading={optionsLoading}
+			optionsError={optionsError?.message ?? ''}
+			busy={saving}
+			submitError={saveError}
+			hideActions
+			onSubmit={handleCreateSubmit}
+			onCancel={closeEditor}
+		/>
+	{/if}
+</AdminConfirmDialog>
+
+<!--
+	P-19: THE HANDOVER DIALOG.
+
+	The one place the check-in code is shown after creation. No
+	confirmation notification is sent for operator-created appointments,
+	so this dialog must not be dismissible by accident: it closes only
+	on its own button, and the code is rendered with CodeDisplay — the
+	same component the citizen confirmation screen uses — so the
+	operator copies exactly what the patient will be asked to type.
+-->
+<AdminConfirmDialog
+	open={created !== null}
+	title="Janji temu dibuat"
+	description={created
+		? `Janji temu ${createdPatientName} pada ${formatDateTime(created.appointment_time)} sudah tercatat. Sampaikan kode check-in di bawah ini ke pasien — kode ini diperlukan untuk check-in dan melihat status janji.`
+		: ''}
+	confirmLabel="Selesai"
+	confirmVariant="primary"
+	onCancel={dismissCreated}
+	onConfirm={dismissCreated}
+>
+	{#if created}
+		<div class="sigap-admin-created-code">
+			<CodeDisplay code={created.checkin_code} caption="Kode check-in" />
+		</div>
+	{/if}
+</AdminConfirmDialog>
+
+<!--
 	The polite live region and the toast queue. Mounted once per page: a second
 	host would double every announcement and stack duplicate toasts.
 -->
@@ -460,6 +661,49 @@
 <style>
 	.sigap-admin-page {
 		min-width: 0;
+	}
+
+	.sigap-admin-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--sigap-space-2);
+	}
+
+	.sigap-admin-actions__primary {
+		height: var(--sigap-control-admin-comfortable);
+		padding: 0 var(--sigap-space-4);
+		font: inherit;
+		font-size: var(--sigap-type-body);
+		font-weight: 500;
+		color: var(--sigap-surface);
+		background-color: var(--sigap-primary);
+		border: 1px solid var(--sigap-primary);
+		cursor: pointer;
+	}
+
+	.sigap-admin-actions__primary:disabled {
+		background-color: var(--sigap-muted);
+		border-color: var(--sigap-muted);
+		cursor: not-allowed;
+	}
+
+	.sigap-admin-actions__primary:focus-visible {
+		outline: 2px solid var(--sigap-primary);
+		outline-offset: 2px;
+	}
+
+	.sigap-admin-inline-error {
+		margin: 0 0 var(--sigap-space-3);
+		padding: var(--sigap-space-2) var(--sigap-space-3);
+		font-size: var(--sigap-type-label);
+		line-height: 1.45;
+		color: var(--sigap-danger);
+		background-color: var(--sigap-surface);
+		border-left: 3px solid var(--sigap-danger);
+	}
+
+	.sigap-admin-created-code {
+		margin-top: var(--sigap-space-3);
 	}
 
 	.sigap-admin-field {

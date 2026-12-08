@@ -105,6 +105,11 @@ var Registry = []Route{
 	{Method: http.MethodPost, Path: "/api/v1/admin/practitioners", RequiredPolicy: "practitioner.manage"},
 	{Method: http.MethodPatch, Path: "/api/v1/admin/practitioners/", Prefix: true, RequiredPolicy: "practitioner.manage"},
 	{Method: http.MethodGet, Path: "/api/v1/admin/appointments", RequiredPolicy: "appointment.read"},
+	{Method: http.MethodGet, Path: "/api/v1/admin/appointments/", Prefix: true, RequiredPolicy: "appointment.read"}, // P-19: the appointment MUTATION OPTIONS list is matched by the
+	// `appointment.read` prefix rule above, for the same reason as the
+	// schedule-options list (see the note there). No separate entry is
+	// registered for it.
+	{Method: http.MethodPost, Path: "/api/v1/admin/appointments", RequiredPolicy: "appointment.manage"},
 	{Method: http.MethodPatch, Path: "/api/v1/admin/appointments/", Prefix: true, RequiredPolicy: "appointment.manage"},
 	{Method: http.MethodGet, Path: "/api/v1/admin/notifications", RequiredPolicy: "notification.read"},
 	{Method: http.MethodGet, Path: "/api/v1/admin/notifications/", Prefix: true, RequiredPolicy: "notification.read"},

@@ -1,11 +1,14 @@
 import { apiFetch, apiFetchList, type ApiResult } from '../client';
 import type {
 	AdminAppointment,
+	AdminAppointmentCreateResult,
+	AdminAppointmentInput,
 	AdminFacility,
 	AdminPractitioner,
 	AdminQueueTicket,
 	AdminSchedule,
 	AdminServiceUnit,
+	AppointmentMutationOptions,
 	AppointmentStatus,
 	AuditListResponse,
 	FacilityDeactivateResult,
@@ -668,6 +671,42 @@ export function updateAppointmentStatus(
 		`/api/v1/admin/appointments/${encodeURIComponent(id)}/status`,
 		{ method: 'PATCH', body: { status }, signal }
 	);
+}
+
+/**
+ * Create an appointment on a patient's behalf (P-19).
+ *
+ * The operator books for a patient who is at the desk or on the phone.
+ * The server validates the same way as citizen booking (schedule, slot
+ * capacity, consent) and returns the check-in code the operator must hand
+ * to the patient — no confirmation notification is sent for
+ * operator-created appointments.
+ */
+export function createAppointment(
+	input: AdminAppointmentInput,
+	signal?: AbortSignal
+): Promise<ApiResult<AdminAppointmentCreateResult>> {
+	return apiFetch<AdminAppointmentCreateResult>('/api/v1/admin/appointments', {
+		method: 'POST',
+		body: input,
+		signal
+	});
+}
+
+/**
+ * The appointment mutation-options list (P-19).
+ *
+ * The same contract as `getScheduleMutationOptions`: an empty
+ * `facilities` array is a SUCCESSFUL response meaning "you may manage
+ * appointments at no facility" — not a 403 and not an error. The
+ * editor renders a capability refusal from it. ADVISORY ONLY: the
+ * mutation endpoint re-derives authorization from the submitted
+ * facility on every call.
+ */
+export function getAppointmentMutationOptions(
+	signal?: AbortSignal
+): Promise<ApiResult<AppointmentMutationOptions>> {
+	return apiFetch<AppointmentMutationOptions>('/api/v1/admin/appointments/options', { signal });
 }
 
 /* ----------------------------- notifications ---------------------------- */

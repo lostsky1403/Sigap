@@ -474,6 +474,68 @@ export interface PractitionerMutationOptions {
 }
 
 /**
+ * The appointment mutation-options payload (P-19).
+ *
+ * The same shape and the same contract as `ScheduleMutationOptions`:
+ * an EMPTY `facilities` array is a normal, successful answer meaning
+ * "you hold appointment.manage at no facility", rendered as a
+ * capability refusal, not an error. Each facility carries only its ACTIVE
+ * service units — the form must not offer a unit the server would refuse.
+ */
+export interface AppointmentMutationOptions {
+	facilities: AppointmentOptionFacility[];
+}
+
+export interface AppointmentOptionFacility {
+	id: string;
+	name: string;
+	service_units: AppointmentOptionServiceUnit[];
+}
+
+export interface AppointmentOptionServiceUnit {
+	id: string;
+	facility_id: string;
+	name: string;
+}
+
+/**
+ * The request body for POST /api/v1/admin/appointments (P-19).
+ *
+ * The same fields the citizen booking endpoint takes, plus nothing: the
+ * operator books on the patient's behalf, so the patient is identified by
+ * name + canonical phone, not by an account. `consent_given` is required
+ * by the server (400 without it) — the operator takes consent in person
+ * or on the phone and the form carries an explicit checkbox for it.
+ */
+export interface AdminAppointmentInput {
+	facility_id: string;
+	service_unit_id: string;
+	practitioner_schedule_id: string;
+	patient_display_name: string;
+	patient_phone: string;
+	appointment_time: string;
+	notes?: string;
+	consent_given: boolean;
+	consent_text_version?: string;
+}
+
+/**
+ * The response of a successful admin appointment creation (P-19).
+ *
+ * `checkin_code` is the point of the whole flow: the operator hands it to
+ * the patient (in person or by phone), and the patient checks in with it.
+ * No booking confirmation is sent by the server for operator-created
+ * appointments, so the UI must show this code prominently and must not let
+ * it be dismissed unseen.
+ */
+export interface AdminAppointmentCreateResult {
+	id: string;
+	checkin_code: string;
+	status: AppointmentStatus;
+	appointment_time: string;
+}
+
+/**
  * The one PHI-bearing type. Gated behind appointment.read on the server.
  *
  * `notes` is declared on the Go struct but never selected by the list query,

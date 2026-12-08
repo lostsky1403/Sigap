@@ -100,6 +100,7 @@ type BookAppointmentResponse struct {
 }
 
 // BookAppointment handles POST /api/v1/appointments (no auth required).
+// BookAppointment handles POST /api/v1/appointments (no auth required).
 func (h *BookingHandler) BookAppointment(w http.ResponseWriter, r *http.Request) {
 	if h.pool == nil {
 		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
@@ -137,6 +138,99 @@ func (h *BookingHandler) BookAppointment(w http.ResponseWriter, r *http.Request)
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
+	// Claim the appointment for the authenticated citizen account when one is
+	// present; anonymous (unauthenticated) booking leaves patient_account_id NULL
+	// and stays on the code-only model — no booking is forced into auth.
+	actorAccountID := identity.ActorFromContext(ctx).PatientAccountID()
+	var patientAccountID *string
+	if actorAccountID != "" {
+		patientAccountID = &actorAccountID
+	}
+
+	result, createErr := createAppointmentRecord(ctx, h.pool, req, phone, patientAccountID)
+	if createErr != nil {
+		writeError(w, createErr.Status, createErr.Message)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"data": BookAppointmentResponse{
+			ID:              result.ID,
+			CheckinCode:     result.CheckinCode,
+			Status:          "scheduled",
+			AppointmentTime: result.AppointmentTime.Format(time.RFC3339),
+		},
+	})
+
+	// Audit — sanitize: no raw phone
+	h.logBookingEvent(r, "appointment.created", "ok",
+		fmt.Sprintf("facility=%s service_unit=%s schedule=%s", req.FacilityID, req.ServiceUnitID, req.PractitionerScheduleID), req.FacilityID)
+
+	// P-18: the consent grant itself is audited as its own resource, so
+	// the audit reader can filter resource_type=consent and see every
+	// grant (and, via the withdrawal endpoint, every withdrawal) without
+	// digging through appointment events. No phone in the metadata.
+	h.logConsentEvent(r, "consent.granted", result.ConsentID, result.ID, result.ConsentTextVersion, req.FacilityID)
+
+	// Notification outbox trigger (fire-and-forget). We pass the
+	// booking-id and the patient contact to the enqueue helper; the
+	// helper consumes the contact transiently, computes mask + hash,
+	// and discards the raw value before any persistence or return.
+	h.fireBookingConfirmation(result.ID, result.CheckinCode, req.PatientDisplayName, phone, req.FacilityID)
+}
+
+// appointmentCreateError carries the HTTP status and the Indonesian message
+// for a failed appointment creation, so the citizen booking path and the
+// admin creation path (P-19) share one creation path and still word their
+// own failures. Kind names the one failure whose wording differs by caller
+// (duplicate_patient_day: "Anda..." for the citizen, "Pasien..." for the
+// operator); it is empty for every other failure.
+type appointmentCreateError struct {
+	Status  int
+	Message string
+	Kind    string
+}
+
+func (e *appointmentCreateError) Error() string { return e.Message }
+
+// appointmentCreateDuplicatePatientDay is the Kind of the failure raised when
+// the uq_active_booking_per_patient_day index refuses a second active booking
+// for the same patient at the same facility on the same WIB day.
+const appointmentCreateDuplicatePatientDay = "duplicate_patient_day"
+
+// appointmentCreateResult is what a successful creation returns: the
+// appointment row, the 6-character check-in code the patient checks in with,
+// and the P-18 consent row written in the same transaction.
+type appointmentCreateResult struct {
+	ID                 string
+	CheckinCode        string
+	ConsentID          string
+	ConsentTextVersion string
+	AppointmentTime    time.Time
+}
+
+// createAppointmentRecord is the ONE appointment creation path, shared by the
+// citizen booking endpoint and the admin creation endpoint (P-19).
+//
+// It validates the facility, service unit, schedule and slot, then inserts
+// the appointment and its P-18 consent row in ONE transaction holding a row
+// lock on the schedule (P-16). patientAccountID is nil for
+// anonymous/operator-created appointments; a citizen's own id links the
+// booking to their account (P-14).
+//
+// What it deliberately does NOT do belongs to the caller: the citizen path
+// owns rate limiting, the admin path owns authorization, and each path owns
+// its audit events and its notification decision. An operator-created
+// appointment fires no booking confirmation: the operator hands the
+// check-in code to the patient directly (in person or by phone), the same
+// way a walk-in ticket is handed over, and the admin handler holds no
+// notification service to fire one with.
+func createAppointmentRecord(ctx context.Context, pool *pgxpool.Pool, req BookAppointmentRequest, phone string, patientAccountID *string) (*appointmentCreateResult, *appointmentCreateError) {
+	fail := func(status int, msg string) (*appointmentCreateResult, *appointmentCreateError) {
+		return nil, &appointmentCreateError{Status: status, Message: msg}
+	}
+
 	// Verify facility and service unit exist. The facility must also be
 	// active: deactivation (P-15) must close new bookings, not just hide
 	// the facility from the citizen catalog — the catalog/availability
@@ -147,37 +241,31 @@ func (h *BookingHandler) BookAppointment(w http.ResponseWriter, r *http.Request)
 	// distinction mirrors the schedule checks below ("Jadwal tidak
 	// ditemukan." vs "Jadwal tidak aktif.").
 	var facilityExists, facilityActive, serviceUnitExists bool
-	err = h.pool.QueryRow(ctx,
+	err := pool.QueryRow(ctx,
 		`SELECT EXISTS(SELECT 1 FROM facilities WHERE id = $1),
 		        EXISTS(SELECT 1 FROM facilities WHERE id = $1 AND is_active = true),
 		        EXISTS(SELECT 1 FROM service_units WHERE id = $2)`,
 		req.FacilityID, req.ServiceUnitID).Scan(&facilityExists, &facilityActive, &serviceUnitExists)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Gagal memverifikasi fasilitas.")
-		return
+		return fail(http.StatusInternalServerError, "Gagal memverifikasi fasilitas.")
 	}
 	if !facilityExists {
-		writeError(w, http.StatusBadRequest, "Fasilitas tidak ditemukan.")
-		return
+		return fail(http.StatusBadRequest, "Fasilitas tidak ditemukan.")
 	}
 	if !facilityActive {
-		writeError(w, http.StatusBadRequest, "Fasilitas tidak aktif.")
-		return
+		return fail(http.StatusBadRequest, "Fasilitas tidak aktif.")
 	}
 	if !serviceUnitExists {
-		writeError(w, http.StatusBadRequest, "Unit layanan tidak ditemukan.")
-		return
+		return fail(http.StatusBadRequest, "Unit layanan tidak ditemukan.")
 	}
 
 	// Parse appointment time
 	aptTime, err := time.Parse(time.RFC3339, req.AppointmentTime)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "Format waktu janji temu tidak valid (RFC3339).")
-		return
+		return fail(http.StatusBadRequest, "Format waktu janji temu tidak valid (RFC3339).")
 	}
 	if aptTime.Before(time.Now().UTC()) || aptTime.Equal(time.Now().UTC()) {
-		writeError(w, http.StatusBadRequest, "Waktu janji temu harus di masa depan.")
-		return
+		return fail(http.StatusBadRequest, "Waktu janji temu harus di masa depan.")
 	}
 
 	// Capacity check — a schedule is mandatory (P-03, Q1). Booking without
@@ -210,24 +298,13 @@ func (h *BookingHandler) BookAppointment(w http.ResponseWriter, r *http.Request)
 	// Generate check-in code
 	code, err := generateCheckinCode(6)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Gagal membuat kode check-in.")
-		return
+		return fail(http.StatusInternalServerError, "Gagal membuat kode check-in.")
 	}
 
-	// Claim the appointment for the authenticated citizen account when one is
-	// present; anonymous (unauthenticated) booking leaves patient_account_id NULL
-	// and stays on the code-only model — no booking is forced into auth.
-	actorAccountID := identity.ActorFromContext(ctx).PatientAccountID()
-	var patientAccountID *string
-	if actorAccountID != "" {
-		patientAccountID = &actorAccountID
-	}
-
-	tx, err := h.pool.Begin(ctx)
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		slog.Error("booking transaction begin failed", "err", err.Error())
-		writeError(w, http.StatusInternalServerError, "Gagal memverifikasi jadwal.")
-		return
+		return fail(http.StatusInternalServerError, "Gagal memverifikasi jadwal.")
 	}
 	// Rolls back on every early return below; after a successful Commit it
 	// is a no-op (ErrTxClosed), so this stays deferred unconditionally.
@@ -244,19 +321,15 @@ func (h *BookingHandler) BookAppointment(w http.ResponseWriter, r *http.Request)
 		&startTime, &endTime, &slotMinutes, &capacityPerSlot, &schedActive)
 	if err != nil {
 		if err == pgx.ErrNoRows {
-			writeError(w, http.StatusBadRequest, "Jadwal praktisi tidak ditemukan.")
-			return
+			return fail(http.StatusBadRequest, "Jadwal praktisi tidak ditemukan.")
 		}
-		writeError(w, http.StatusInternalServerError, "Gagal memverifikasi jadwal.")
-		return
+		return fail(http.StatusInternalServerError, "Gagal memverifikasi jadwal.")
 	}
 	if !schedActive {
-		writeError(w, http.StatusBadRequest, "Jadwal tidak aktif.")
-		return
+		return fail(http.StatusBadRequest, "Jadwal tidak aktif.")
 	}
 	if schedFacilityID != req.FacilityID || schedServiceUnitID != req.ServiceUnitID {
-		writeError(w, http.StatusBadRequest, "Jadwal tidak sesuai dengan fasilitas atau layanan yang dipilih.")
-		return
+		return fail(http.StatusBadRequest, "Jadwal tidak sesuai dengan fasilitas atau layanan yang dipilih.")
 	}
 
 	// The submitted instant is compared in WIB: the schedule's date and
@@ -264,31 +337,25 @@ func (h *BookingHandler) BookAppointment(w http.ResponseWriter, r *http.Request)
 	// as "tomorrow 02:00 UTC" is "tomorrow 09:00 WIB" — the same booking.
 	aptWIB := aptTime.In(serviceDayWIB)
 	if aptWIB.Format("2006-01-02") != schedDate {
-		writeError(w, http.StatusBadRequest, "Tanggal janji temu tidak sesuai dengan jadwal yang dipilih.")
-		return
+		return fail(http.StatusBadRequest, "Tanggal janji temu tidak sesuai dengan jadwal yang dipilih.")
 	}
 	startMin, err := parseDayMinutes(startTime)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Gagal memverifikasi jadwal.")
-		return
+		return fail(http.StatusInternalServerError, "Gagal memverifikasi jadwal.")
 	}
 	endMin, err := parseDayMinutes(endTime)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Gagal memverifikasi jadwal.")
-		return
+		return fail(http.StatusInternalServerError, "Gagal memverifikasi jadwal.")
 	}
 	if slotMinutes <= 0 {
-		writeError(w, http.StatusInternalServerError, "Gagal memverifikasi jadwal.")
-		return
+		return fail(http.StatusInternalServerError, "Gagal memverifikasi jadwal.")
 	}
 	aptMin := aptWIB.Hour()*60 + aptWIB.Minute()
 	if aptMin < startMin || aptMin+slotMinutes > endMin {
-		writeError(w, http.StatusBadRequest, "Waktu janji temu di luar jam layanan jadwal yang dipilih.")
-		return
+		return fail(http.StatusBadRequest, "Waktu janji temu di luar jam layanan jadwal yang dipilih.")
 	}
 	if (aptMin-startMin)%slotMinutes != 0 {
-		writeError(w, http.StatusBadRequest, "Waktu janji temu harus tepat pada jam slot yang tersedia.")
-		return
+		return fail(http.StatusBadRequest, "Waktu janji temu harus tepat pada jam slot yang tersedia.")
 	}
 
 	{
@@ -303,12 +370,10 @@ func (h *BookingHandler) BookAppointment(w http.ResponseWriter, r *http.Request)
 			   AND status NOT IN ('cancelled', 'no_show')`,
 			req.PractitionerScheduleID, aptTime, slotTo).Scan(&count)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "Gagal memeriksa ketersediaan slot.")
-			return
+			return fail(http.StatusInternalServerError, "Gagal memeriksa ketersediaan slot.")
 		}
 		if count >= capacityPerSlot {
-			writeError(w, http.StatusConflict, "Slot jadwal sudah penuh. Silakan pilih jadwal lain.")
-			return
+			return fail(http.StatusConflict, "Slot jadwal sudah penuh. Silakan pilih jadwal lain.")
 		}
 	}
 
@@ -330,9 +395,14 @@ func (h *BookingHandler) BookAppointment(w http.ResponseWriter, r *http.Request)
 			// bookings by the same patient for the same facility-day now
 			// deterministically hits the unique index instead of racing
 			// past it: one active booking per patient per facility per
-			// WIB day. That is a user error, not a server failure.
-			writeError(w, http.StatusConflict, "Anda sudah memiliki janji temu di fasilitas ini pada hari tersebut.")
-			return
+			// WIB day. That is a user error, not a server failure. The
+			// message is the citizen's wording; the admin caller
+			// substitutes its own ("Pasien sudah...") via Kind.
+			return nil, &appointmentCreateError{
+				Status:  http.StatusConflict,
+				Message: "Anda sudah memiliki janji temu di fasilitas ini pada hari tersebut.",
+				Kind:    appointmentCreateDuplicatePatientDay,
+			}
 		}
 		slog.Error("booking insert failed",
 			"facility_id", req.FacilityID,
@@ -340,8 +410,7 @@ func (h *BookingHandler) BookAppointment(w http.ResponseWriter, r *http.Request)
 			"practitioner_schedule_id", req.PractitionerScheduleID,
 			"appointment_time", req.AppointmentTime,
 			"err", err.Error())
-		writeError(w, http.StatusInternalServerError, "Gagal menyimpan janji temu.")
-		return
+		return fail(http.StatusInternalServerError, "Gagal menyimpan janji temu.")
 	}
 
 	// P-18: the consent ledger row is written in the SAME transaction as
@@ -365,8 +434,7 @@ func (h *BookingHandler) BookAppointment(w http.ResponseWriter, r *http.Request)
 			"facility_id", req.FacilityID,
 			"appointment_id", id,
 			"err", err.Error())
-		writeError(w, http.StatusInternalServerError, "Gagal menyimpan janji temu.")
-		return
+		return fail(http.StatusInternalServerError, "Gagal menyimpan janji temu.")
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -376,35 +444,16 @@ func (h *BookingHandler) BookAppointment(w http.ResponseWriter, r *http.Request)
 			"practitioner_schedule_id", req.PractitionerScheduleID,
 			"appointment_time", req.AppointmentTime,
 			"err", err.Error())
-		writeError(w, http.StatusInternalServerError, "Gagal menyimpan janji temu.")
-		return
+		return fail(http.StatusInternalServerError, "Gagal menyimpan janji temu.")
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"success": true,
-		"data": BookAppointmentResponse{
-			ID:              id,
-			CheckinCode:     code,
-			Status:          "scheduled",
-			AppointmentTime: aptTime.Format(time.RFC3339),
-		},
-	})
-
-	// Audit — sanitize: no raw phone
-	h.logBookingEvent(r, "appointment.created", "ok",
-		fmt.Sprintf("facility=%s service_unit=%s schedule=%s", req.FacilityID, req.ServiceUnitID, req.PractitionerScheduleID), req.FacilityID)
-
-	// P-18: the consent grant itself is audited as its own resource, so
-	// the audit reader can filter resource_type=consent and see every
-	// grant (and, via the withdrawal endpoint, every withdrawal) without
-	// digging through appointment events. No phone in the metadata.
-	h.logConsentEvent(r, "consent.granted", consentID, id, consentVersion, req.FacilityID)
-
-	// Notification outbox trigger (fire-and-forget). We pass the
-	// booking-id and the patient contact to the enqueue helper; the
-	// helper consumes the contact transiently, computes mask + hash,
-	// and discards the raw value before any persistence or return.
-	h.fireBookingConfirmation(id, code, req.PatientDisplayName, phone, req.FacilityID)
+	return &appointmentCreateResult{
+		ID:                 id,
+		CheckinCode:        code,
+		ConsentID:          consentID,
+		ConsentTextVersion: consentVersion,
+		AppointmentTime:    aptTime,
+	}, nil
 }
 
 // validateBookAppointment performs structural validation.
