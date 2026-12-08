@@ -233,7 +233,11 @@
 			label="Unit layanan"
 			required
 			error={shownErrors.service_unit_id ?? ''}
-			helper={!values.facility_id ? 'Pilih fasilitas terlebih dahulu.' : ''}
+			helper={!values.facility_id
+				? 'Pilih fasilitas terlebih dahulu.'
+				: !optionsLoading && unitOptions.length === 0
+					? 'Fasilitas ini belum memiliki unit layanan aktif. Buat unit layanan dari halaman Jadwal.'
+					: ''}
 			let:controlId
 			let:describedBy
 			let:invalid
