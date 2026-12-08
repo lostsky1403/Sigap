@@ -40,8 +40,8 @@ Forward-only seed (`packages/db/seed/rbac.sql`) added four new permissions:
 
 | Permission | Admin Routes | Roles |
 |------------|-------------|-------|
-| `appointment.read` | `GET /api/v1/admin/appointments` | super_admin, facility_admin, operator |
-| `appointment.manage` | `PATCH /api/v1/admin/appointments/{id}/status` | super_admin, facility_admin, operator |
+| `appointment.read` | `GET /api/v1/admin/appointments`, `GET /api/v1/admin/appointments/options` | super_admin, facility_admin, operator |
+| `appointment.manage` | `POST /api/v1/admin/appointments`, `PATCH /api/v1/admin/appointments/{id}/status` | super_admin, facility_admin, operator |
 | `schedule.read` | `GET /api/v1/admin/schedules` | super_admin, facility_admin, operator |
 | `schedule.manage` | `POST/PATCH /api/v1/admin/schedules` | super_admin, facility_admin, operator |
 
@@ -63,6 +63,8 @@ No existing permissions, roles, or assignments were modified.
 
 ### Appointments
 - `GET /api/v1/admin/appointments` — List appointments with status filter (requires `appointment.read`)
+- `GET /api/v1/admin/appointments/options` — Facilities where the actor holds `appointment.manage`, with their active service units (requires `appointment.read`; advisory only — the create endpoint re-derives authorization; an empty list is a capability refusal, never a 403) — P-19
+- `POST /api/v1/admin/appointments` — Create an appointment on a patient's behalf (requires `appointment.manage`; same validation as citizen booking — schedule, slot capacity, consent; returns the 6-character check-in code; no confirmation notification is sent, the operator hands the code to the patient) — P-19
 - `PATCH /api/v1/admin/appointments/{id}/status` — Update appointment status (requires `appointment.manage`)
 
 All endpoints are protected by `RequirePermission` middleware and return `403` for unauthorized actors.
@@ -202,9 +204,10 @@ This ensures raw phone numbers, patient names, and other PII never appear in aud
 - Table listing all appointments with: patient display name, appointment time, check-in code, status badge, queue ticket (if any)
 - Status filter dropdown (All, Terjadwal, Check-In, Antre, Selesai, Dibatalkan, Tidak Hadir)
 - Status update buttons conditionally shown based on current status
+- "Buat Janji Temu" button (P-19; gated on the mutation-options affordance) opening a create dialog: facility and service unit from the server-provided options, date + slot from the public availability endpoint, patient name + phone, operator-attested consent checkbox; on success a handover dialog shows the check-in code the operator must pass to the patient (no confirmation notification is sent)
 - Loading, error, and empty states
 - Dark mode support
-- Calls proxy routes: `GET /api/v1/admin/appointments`, `PATCH /api/v1/admin/appointments/{id}/status`
+- Calls proxy routes: `GET /api/v1/admin/appointments`, `GET /api/v1/admin/appointments/options`, `POST /api/v1/admin/appointments`, `PATCH /api/v1/admin/appointments/{id}/status`
 
 ### svelte-check
 - 0 errors, 0 warnings (12 a11y warnings from schedules page label/input association are non-blocking)
@@ -234,7 +237,7 @@ This ensures raw phone numbers, patient names, and other PII never appear in aud
 
 ## K. Web Proxy Routes
 
-Six proxy route files created in `apps/web/src/routes/api/v1/admin/`:
+Seven proxy route files in `apps/web/src/routes/api/v1/admin/` (six original, plus `appointments/options` from P-19):
 
 | Proxy Route | Methods | Target Admin API |
 |-------------|---------|------------------|
@@ -242,7 +245,8 @@ Six proxy route files created in `apps/web/src/routes/api/v1/admin/`:
 | `service-units/[id]/+server.ts` | GET, PATCH | `GET/PATCH /api/v1/admin/service-units/{id}` |
 | `schedules/+server.ts` | GET, POST | `GET/POST /api/v1/admin/schedules` |
 | `schedules/[id]/+server.ts` | GET, PATCH | `GET/PATCH /api/v1/admin/schedules/{id}` |
-| `appointments/+server.ts` | GET | `GET /api/v1/admin/appointments` |
+| `appointments/+server.ts` | GET, POST | `GET/POST /api/v1/admin/appointments` |
+| `appointments/options/+server.ts` | GET | `GET /api/v1/admin/appointments/options` |
 | `appointments/[id]/status/+server.ts` | PATCH | `PATCH /api/v1/admin/appointments/{id}/status` |
 
 All proxies follow the same pattern from existing admin routes: `apiBase`, `devHeaders`, generic `proxy` helper with method forwarding and body passthrough.

@@ -69,6 +69,8 @@ func TestMatch(t *testing.T) {
 		{http.MethodPatch, "/api/v1/admin/practitioners/550e8400-e29b-41d4-a716-446655440000", true},
 		{http.MethodDelete, "/api/v1/admin/practitioners/550e8400-e29b-41d4-a716-446655440000", false}, // no DELETE in v1
 		{http.MethodGet, "/api/v1/admin/appointments", true},
+		{http.MethodGet, "/api/v1/admin/appointments/options", true},
+		{http.MethodPost, "/api/v1/admin/appointments", true},
 		{http.MethodPatch, "/api/v1/admin/appointments/550e8400-e29b-41d4-a716-446655440000/status", true},
 		// P-11: the admin user/role directory, the role list, and the
 		// organization create/update routes. P-03 proved the cost of a

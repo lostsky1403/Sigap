@@ -2918,6 +2918,133 @@ func isValidAppointmentTransition(from, to string) bool {
 
 // --- Appointment admin handlers ---
 
+// CreateAppointment handles POST /api/v1/admin/appointments (P-19).
+//
+// An operator books an appointment ON BEHALF of a patient — the walk-in /
+// phone case: the patient is at the desk or on the phone and cannot book
+// for themselves. This is the endpoint the `appointment.manage` description
+// ("Create, update, and cancel appointments; perform digital check-in")
+// always claimed existed; before P-19 there was no POST here at all, so
+// "Create" was the one word of that description no route could back.
+//
+// The creation itself runs through createAppointmentRecord, the ONE path the
+// citizen booking endpoint uses: same schedule validation (P-03), same
+// atomic slot capacity (P-16), same canonical phone + first-name-wins
+// upsert semantics at check-in (P-17), same consent row in the same
+// transaction (P-18). The differences are the ones this handler owns:
+//
+//   - Authorization: scope + appointment.manage at the TARGET facility, the
+//     same two gates CreateSchedule applies. A reader at facility A who
+//     manages only B is refused here; the options endpoint exists so the UI
+//     never offers A in the first place, and this is the backstop for a
+//     direct POST.
+//   - No rate limit: the citizen limiter caps anonymous bookings per phone
+//     per day, and an operator booking for patients who called in is not
+//     that abuse. The per-patient-per-facility-per-day unique index still
+//     applies, so one patient still cannot hold two active bookings for
+//     the same facility-day.
+//   - No booking confirmation notification: the operator hands the 6-char
+//     check-in code to the patient directly (in person or by phone), the
+//     same way a walk-in ticket is handed over. The response carries the
+//     code for exactly that handover, and the admin handler holds no
+//     notification service to fire one with.
+//   - patient_account_id stays NULL: the appointment is claimed later by
+//     the citizen with code + phone (P-14), exactly like an anonymous
+//     citizen booking.
+//
+// Consent is required, not assumed: the operator takes it in person or on
+// the phone and the UI carries an explicit checkbox, so consent_given must
+// be true and the consent row is written in the same transaction.
+func (h *AdminHandler) CreateAppointment(w http.ResponseWriter, r *http.Request) {
+	actor := identity.ActorFromContext(r.Context())
+	if h.pool == nil {
+		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		h.logAppointmentAccess(r, actor, "appointment.created", "error", "nil pool", "")
+		return
+	}
+
+	var req BookAppointmentRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "Format permintaan tidak valid.")
+		h.logAppointmentAccess(r, actor, "appointment.created", "error", "invalid json", "")
+		return
+	}
+	if err := validateBookAppointment(req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		h.logAppointmentAccess(r, actor, "appointment.created", "validation_error", err.Error(), "")
+		return
+	}
+
+	// Normalize phone (canonical +62 form, P-17). validateBookAppointment
+	// already ran the same function, so this cannot fail in practice;
+	// fail closed anyway rather than storing a raw number.
+	phone, err := normalizePhone(req.PatientPhone)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		h.logAppointmentAccess(r, actor, "appointment.created", "validation_error", err.Error(), "")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	scope := auth.FacilityScopeForActor(ctx, actor, h.scopeResolver)
+	if scope.Err != nil || (!scope.Unrestricted && len(scope.IDs) == 0) {
+		detail := "no facilities in scope"
+		if scope.Err != nil {
+			detail = "scope resolution failed"
+		}
+		writeError(w, http.StatusNotFound, "Janji temu tidak ditemukan.")
+		h.logAppointmentAccess(r, actor, "appointment.created", "error", detail, req.FacilityID)
+		return
+	}
+	facilityID, ferr := uuid.Parse(req.FacilityID)
+	if ferr != nil {
+		writeError(w, http.StatusBadRequest, "Facility ID tidak valid.")
+		h.logAppointmentAccess(r, actor, "appointment.created", "error", "invalid facility_id", "")
+		return
+	}
+	if !auth.FacilityScopeResultAllows(scope, facilityID) {
+		writeError(w, http.StatusForbidden, "Akses ditolak: facility_id di luar lingkup yang diizinkan.")
+		h.logAppointmentAccess(r, actor, "appointment.created", "forbidden", "facility_id outside scope", req.FacilityID)
+		return
+	}
+	// Scope alone is not enough: the mutation permission must be held at the
+	// supplied target facility, not merely at some other facility in scope.
+	if decision := auth.AuthorizeFacilityMutation(actor, scope, "appointment.manage", facilityID); !decision.Allowed {
+		writeError(w, http.StatusForbidden, "Akses ditolak: izin tidak berlaku untuk fasilitas tujuan.")
+		h.logAppointmentAccess(r, actor, "appointment.created", "forbidden", decision.Reason, req.FacilityID)
+		return
+	}
+
+	result, createErr := createAppointmentRecord(ctx, h.pool, req, phone, nil)
+	if createErr != nil {
+		msg := createErr.Message
+		if createErr.Kind == appointmentCreateDuplicatePatientDay {
+			// The shared core words this failure for the citizen
+			// ("Anda sudah..."); the operator is booking for someone
+			// else, so the subject is the patient.
+			msg = "Pasien sudah memiliki janji temu di fasilitas ini pada hari tersebut."
+		}
+		writeError(w, createErr.Status, msg)
+		h.logAppointmentAccess(r, actor, "appointment.created", "error", msg, req.FacilityID)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"data": BookAppointmentResponse{
+			ID:              result.ID,
+			CheckinCode:     result.CheckinCode,
+			Status:          "scheduled",
+			AppointmentTime: result.AppointmentTime.Format(time.RFC3339),
+		},
+	})
+	h.logAppointmentAccess(r, actor, "appointment.created", "ok",
+		fmt.Sprintf("facility=%s service_unit=%s schedule=%s", req.FacilityID, req.ServiceUnitID, req.PractitionerScheduleID), req.FacilityID)
+	h.logAdminConsentEvent(r, actor, "consent.granted", result.ConsentID, result.ID, result.ConsentTextVersion, req.FacilityID)
+}
+
 // ListAppointments handles GET /api/v1/admin/appointments.
 //
 // The route-level appointment.read check is COARSE. The list is restricted to
@@ -3397,7 +3524,16 @@ func (h *AdminHandler) recordAdminQueueTicket(ctx context.Context, now time.Time
 func (h *AdminHandler) AppointmentsRouter(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		// Matched BEFORE the list: "options" is a literal sub-path, so
+		// without this ordering it would fall through to the list and the
+		// form would never learn which facilities it may offer.
+		if r.URL.Path == "/api/v1/admin/appointments/options" {
+			h.ListAppointmentOptions(w, r)
+			return
+		}
 		h.ListAppointments(w, r)
+	case http.MethodPost:
+		h.CreateAppointment(w, r)
 	case http.MethodPatch:
 		h.UpdateAppointmentStatus(w, r)
 	default:
@@ -3420,6 +3556,31 @@ func extractAppointmentID(path string) string {
 		return ""
 	}
 	return remainder
+}
+
+// logAdminConsentEvent records the consent grant for an operator-created
+// appointment as its own resource, mirroring BookingHandler.logConsentEvent
+// but with the admin actor — the audit reader can filter
+// resource_type=consent and see every grant regardless of which path
+// created the appointment.
+func (h *AdminHandler) logAdminConsentEvent(r *http.Request, actor identity.Actor, action, consentID, appointmentID, textVersion, facilityID string) {
+	if h.audit == nil {
+		return
+	}
+	h.audit.LogEvent(r.Context(), audit.Event{
+		Action:       action,
+		ResourceType: "consent",
+		ResourceID:   consentID,
+		FacilityID:   facilityID,
+		ActorType:    string(actor.Type),
+		ActorUserID:  actor.AuditUserID(),
+		RequestID:    identity.RequestIDFromContext(r.Context()),
+		Metadata: audit.SanitizeMetadata(map[string]any{
+			"status":         "ok",
+			"appointment_id": appointmentID,
+			"text_version":   textVersion,
+		}),
+	})
 }
 
 // logAppointmentAccess records an audit event for appointment admin endpoint access.
