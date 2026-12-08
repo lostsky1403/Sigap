@@ -167,6 +167,14 @@ func clientIP(r *http.Request) string {
 }
 
 // writeError writes the standard error envelope with Indonesian user message.
+// It flushes the response immediately: handlers log an audit event after
+// writing the response but before returning, and net/http buffers a small
+// response until the handler returns. A slow audit insert (pool
+// contention) must not delay the already-computed answer past the
+// client's patience — the "menggantung" the browser test saw on
+// deactivate/delete (DEFECT 3). The mutation has already committed by
+// then; the audit write is best-effort and must not hold the response
+// hostage. No handler writes to the response after calling this.
 func writeError(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -174,11 +182,23 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 		"success": false,
 		"error":   msg,
 	})
+	flushResponse(w)
 }
 
-// writeJSON is a small helper for success responses.
+// writeJSON is a small helper for success responses. It flushes for the
+// same reason as writeError: see above.
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+	flushResponse(w)
+}
+
+// flushResponse sends any buffered response bytes to the client. It is a
+// no-op when the writer does not support flushing (e.g. a test recorder
+// without a Flusher, or a middleware that does not forward it).
+func flushResponse(w http.ResponseWriter) {
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
 }

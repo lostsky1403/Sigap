@@ -324,17 +324,6 @@ func TestFacilityLifecycle_DeleteBlocked(t *testing.T) {
 			wantSub: "praktisi",
 		},
 		{
-			name: "audit row",
-			seed: func(facilityID string) {
-				if _, err := pool.Exec(ctx,
-					`INSERT INTO audit_events (actor_type, action, resource_type, facility_id, metadata)
-					 VALUES ('system', 'facility.updated', 'facility', $1, '{}')`, facilityID); err != nil {
-					t.Fatalf("seed audit row: %v", err)
-				}
-			},
-			wantSub: "riwayat audit",
-		},
-		{
 			name: "role grant",
 			seed: func(facilityID string) {
 				userID := uuid.NewString()
@@ -468,8 +457,8 @@ func TestDescribeBlockingChildren(t *testing.T) {
 	if got := describeBlockingChildren(facilityChildCounts{}); got != "" {
 		t.Fatalf("empty counts: got %q want empty", got)
 	}
-	got := describeBlockingChildren(facilityChildCounts{appointments: 1, queueTickets: 2, auditEvents: 1})
-	want := "masih memiliki 1 janji temu, 2 tiket antrean, 1 riwayat audit"
+	got := describeBlockingChildren(facilityChildCounts{appointments: 1, queueTickets: 2, roleGrants: 1})
+	want := "masih memiliki 1 janji temu, 2 tiket antrean, 1 penugasan peran aktif"
 	if got != want {
 		t.Fatalf("got %q want %q", got, want)
 	}

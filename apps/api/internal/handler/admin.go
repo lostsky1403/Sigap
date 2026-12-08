@@ -728,14 +728,43 @@ func (h *AdminHandler) ReactivateFacility(w http.ResponseWriter, r *http.Request
 	h.logAccess(r, actor, "facility.reactivated", "ok", id, id)
 }
 
-// facilityChildCounts is one count per table that references facilities,
-// used by the delete guard. Every table is counted, including the
-// SET NULL ones (audit_events, notification_outbox): deleting would sever
-// their facility link, and a facility with an audit trail is history,
-// not a mistake.
+// facilityChildCounts is one count per table that references facilities
+// AND blocks a delete. Only tables whose rows would be destroyed — or
+// left meaningless — by the delete are counted:
+//
+//   - appointments, queue_tickets, practitioner_schedules, service_units,
+//     practitioners, medical_records: patient history and the operational
+//     records it hangs from. Their foreign keys are ON DELETE CASCADE
+//     (appointments, schedules, units, practitioners) or
+//     RESTRICT (queue_tickets, medical_records); counting them is what
+//     stops the delete from silently destroying patient history or
+//     failing on a RESTRICT key.
+//   - user_roles, but only live grants (status='active' AND
+//     deleted_at IS NULL — the same predicate facility-scope resolution
+//     uses, migration 0009). A revoked or soft-deleted grant is a dead
+//     assignment, not live staff access; cascade-deleting it loses
+//     nothing. A live grant blocks because deleting would silently
+//     revoke a staff member's access to the facility.
+//
+// Deliberately NOT counted, even though they reference facilities:
+//
+//   - audit_events: append-only history whose FK is ON DELETE SET NULL
+//     (migration 0004). Deleting the facility detaches the rows; the
+//     rows and their hash chain survive intact. Counting them made
+//     DELETE refuse every facility that ever existed — every facility
+//     carries its own facility.created row — and each refused attempt
+//     logged one more audit row, so the count only grew (DEFECT 3).
+//   - notification_outbox: delivery records whose FK is also ON DELETE
+//     SET NULL (migration 0006). The rows survive the delete; the
+//     facility link is context, not data that needs the facility.
+//   - daily_queue_counters: derived sequence state (last_number per
+//     day), written in the same transaction as the queue ticket it
+//     counts (queue-engine). It carries no patient data and is
+//     regenerable; the tickets themselves already block via
+//     queue_tickets.
 type facilityChildCounts struct {
 	appointments, queueTickets, schedules, serviceUnits, practitioners,
-	medicalRecords, counters, roleGrants, auditEvents, notifications int
+	medicalRecords, roleGrants int
 }
 
 // describeBlockingChildren names, in Indonesian, the child data that blocks
@@ -758,10 +787,7 @@ func describeBlockingChildren(c facilityChildCounts) string {
 	add(c.serviceUnits, "unit layanan", "unit layanan")
 	add(c.practitioners, "praktisi", "praktisi")
 	add(c.medicalRecords, "rekam medis", "rekam medis")
-	add(c.counters, "penghitung antrean harian", "penghitung antrean harian")
-	add(c.roleGrants, "penugasan peran", "penugasan peran")
-	add(c.auditEvents, "riwayat audit", "riwayat audit")
-	add(c.notifications, "notifikasi", "notifikasi")
+	add(c.roleGrants, "penugasan peran aktif", "penugasan peran aktif")
 	if len(parts) == 0 {
 		return ""
 	}
@@ -770,23 +796,36 @@ func describeBlockingChildren(c facilityChildCounts) string {
 
 // DeleteFacility handles DELETE /api/v1/admin/facilities/{id}.
 // Requires facility.manage permission. The delete is guarded, never
-// cascading: a facility with ANY child row is refused with 409 and a
+// cascading: a facility with live child data is refused with 409 and a
 // message naming what blocks it, directing the operator to deactivate
-// instead. Only a facility with zero history can be deleted — the
-// "created by mistake" case.
+// instead. Only a facility with no blocking children can be deleted —
+// the "created by mistake" case. Audit history, notification records,
+// daily counters and revoked role grants do NOT block: they survive the
+// delete (ON DELETE SET NULL) or carry no record worth preserving; see
+// facilityChildCounts.
 //
 // A raw DELETE would be unsafe here in two opposite ways at once: the
 // ON DELETE RESTRICT keys (queue_tickets, medical_records) would fail
 // the statement, while the ON DELETE CASCADE keys (appointments,
-// practitioner_schedules, service_units, practitioners, daily counters,
-// facility-scoped role grants) would silently destroy patient history.
-// The guard below refuses before either can happen.
+// practitioner_schedules, service_units, practitioners, live role
+// grants) would silently destroy patient history. The guard below
+// refuses before either can happen.
 //
 // The count and the delete run in one transaction with the facility row
 // locked FOR UPDATE: without the lock, a booking created between the
 // count and the delete would be silently cascade-deleted by those same
 // foreign keys. The lock waits for any concurrent child insert to settle,
 // and the counts then see its rows.
+//
+// The transaction is always ended BEFORE any audit logging or response
+// write that follows it (DEFECT 3): logAccess inserts an audit_events
+// row whose facility_id FK takes a FOR KEY SHARE lock on this same
+// facility row, which conflicts with the FOR UPDATE lock the
+// transaction holds. Logging while the transaction is still open
+// therefore blocks until the request context is cancelled — and the
+// transaction only ends when the handler returns, so the handler never
+// returns. The stuck transaction also holds the row lock against every
+// later DELETE/deactivate on the facility until its 10 s timeout.
 func (h *AdminHandler) DeleteFacility(w http.ResponseWriter, r *http.Request) {
 	actor := identity.ActorFromContext(r.Context())
 	id := extractFacilityID(r.URL.Path)
@@ -830,6 +869,13 @@ func (h *AdminHandler) DeleteFacility(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(ctx)
 
+	// endTx releases the guard transaction — and with it the FOR UPDATE
+	// row lock — before any audit logging or response write below. See
+	// the doc comment: logging while the transaction is still open
+	// self-blocks on the audit FK check. The deferred Rollback above
+	// stays as a backstop for paths that return without calling endTx.
+	endTx := func() { _ = tx.Rollback(ctx) }
+
 	// Lock the facility row first: a concurrent child insert holds a
 	// FOR KEY SHARE lock on it, so this waits for that transaction to
 	// settle and the counts below see its rows.
@@ -841,6 +887,7 @@ func (h *AdminHandler) DeleteFacility(w http.ResponseWriter, r *http.Request) {
 	}
 	var lockedID string
 	if err := tx.QueryRow(ctx, lockQuery, lockArgs...).Scan(&lockedID); err != nil {
+		endTx()
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "Fasilitas tidak ditemukan.")
 			h.logAccess(r, actor, "facility.deleted", "not_found", id, id)
@@ -860,20 +907,18 @@ func (h *AdminHandler) DeleteFacility(w http.ResponseWriter, r *http.Request) {
 		  (SELECT COUNT(*) FROM service_units WHERE facility_id = $1),
 		  (SELECT COUNT(*) FROM practitioners WHERE facility_id = $1),
 		  (SELECT COUNT(*) FROM medical_records WHERE facility_id = $1),
-		  (SELECT COUNT(*) FROM daily_queue_counters WHERE facility_id = $1),
-		  (SELECT COUNT(*) FROM user_roles WHERE facility_id = $1),
-		  (SELECT COUNT(*) FROM audit_events WHERE facility_id = $1),
-		  (SELECT COUNT(*) FROM notification_outbox WHERE facility_id = $1)`,
+		  (SELECT COUNT(*) FROM user_roles WHERE facility_id = $1 AND status = 'active' AND deleted_at IS NULL)`,
 		id).Scan(
 		&counts.appointments, &counts.queueTickets, &counts.schedules,
 		&counts.serviceUnits, &counts.practitioners, &counts.medicalRecords,
-		&counts.counters, &counts.roleGrants, &counts.auditEvents,
-		&counts.notifications); err != nil {
+		&counts.roleGrants); err != nil {
+		endTx()
 		writeError(w, http.StatusInternalServerError, "Gagal menghapus fasilitas.")
 		h.logAccess(r, actor, "facility.deleted", "error", err.Error(), id)
 		return
 	}
 	if blocked := describeBlockingChildren(counts); blocked != "" {
+		endTx()
 		writeError(w, http.StatusConflict, "Fasilitas ini tidak dapat dihapus karena "+blocked+". Nonaktifkan saja bila faskes tidak lagi beroperasi.")
 		h.logAccess(r, actor, "facility.deleted", "denied", blocked, id)
 		return
@@ -881,11 +926,13 @@ func (h *AdminHandler) DeleteFacility(w http.ResponseWriter, r *http.Request) {
 
 	tag, err := tx.Exec(ctx, `DELETE FROM facilities WHERE id = $1`, id)
 	if err != nil {
+		endTx()
 		writeError(w, http.StatusInternalServerError, "Gagal menghapus fasilitas.")
 		h.logAccess(r, actor, "facility.deleted", "error", err.Error(), id)
 		return
 	}
 	if tag.RowsAffected() == 0 {
+		endTx()
 		writeError(w, http.StatusNotFound, "Fasilitas tidak ditemukan.")
 		h.logAccess(r, actor, "facility.deleted", "not_found", id, id)
 		return
@@ -900,7 +947,11 @@ func (h *AdminHandler) DeleteFacility(w http.ResponseWriter, r *http.Request) {
 		"success": true,
 		"data":    map[string]string{"id": id},
 	})
-	h.logAccess(r, actor, "facility.deleted", "ok", id, id)
+	// The facility row is already gone, so the audit row cannot reference
+	// it: facility_id is NULL and the id travels in the detail instead.
+	// Passing the deleted id here would fail the FK and silently drop
+	// the record of the delete itself.
+	h.logAccess(r, actor, "facility.deleted", "ok", id, "")
 }
 
 // FacilitiesRouter dispatches facility admin requests by method and path suffix.
