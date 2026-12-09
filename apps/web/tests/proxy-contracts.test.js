@@ -30,6 +30,15 @@ const manifest = [
 		methods: { PATCH: ["`/api/v1/admin/appointments/${encodeURIComponent(event.params.id ?? '')}/status`"] }
 	},
 	{
+		// P-19: the appointment MUTATION OPTIONS proxy. GET only — the
+		// options endpoint is a read, and the appointment mutation keeps
+		// its own POST handler on the sibling route. (This entry was
+		// missing from the manifest although the proxy shipped with
+		// P-19, so the manifest count was stale; D1 restores it.)
+		route: 'admin/appointments/options/+server.ts',
+		methods: { GET: ["'/api/v1/admin/appointments/options'"] }
+	},
+	{
 		route: 'admin/facilities/+server.ts',
 		methods: { GET: ["'/api/v1/admin/facilities'"], POST: ["'/api/v1/admin/facilities'"] }
 	},
@@ -229,7 +238,7 @@ const manifest = [
 assert.deepEqual(
 	discoveredRoutes,
 	manifest.map(({ route }) => route).sort(),
-	'Proxy manifest must cover exactly the 41 API proxy files'
+	'Proxy manifest must cover exactly the 42 API proxy files'
 );
 
 const methodBlock = (source, method) => {

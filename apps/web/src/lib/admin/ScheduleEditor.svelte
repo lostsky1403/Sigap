@@ -310,7 +310,9 @@
 		helper={
 			values.facility_id === ''
 				? 'Pilih fasilitas terlebih dahulu.'
-				: 'Hanya unit layanan aktif di fasilitas terpilih.'
+				: serviceUnits.length === 0
+					? 'Fasilitas ini belum memiliki unit layanan aktif. Buat dulu lewat tombol "Unit layanan baru" di halaman Jadwal.'
+					: 'Hanya unit layanan aktif di fasilitas terpilih.'
 		}
 		let:controlId
 		let:describedBy
