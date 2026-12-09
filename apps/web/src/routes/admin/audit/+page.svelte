@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { page } from '$app/stores';
+	import { goto } from '$app/navigation';
 	import AdminPageHeader from '$lib/admin/AdminPageHeader.svelte';
 	import AdminFreshness from '$lib/admin/AdminFreshness.svelte';
 	import AdminReadState from '$lib/admin/AdminReadState.svelte';
@@ -146,10 +147,19 @@
 	$: filters = filtersFromParams($page.url.searchParams);
 	$: hasMore = rows.length < total;
 
-	async function loadFirstPage() {
+	/**
+	 * Loads the first page for a given filter set. The filters are a
+	 * parameter, not the derived `$: filters` — see `onFilterChange`:
+	 * the derived value only re-runs when the `$page` store updates,
+	 * which a bare `history.replaceState` never triggers, so loading
+	 * with the derived value after a filter change refetched with the
+	 * OLD filters (B5, Dec 2026). Callers that already know the new
+	 * filters pass them in; plain refreshes use the current ones.
+	 */
+	async function loadFirstPage(nextFilters: AuditFilters = filters) {
 		listLoading = true;
 		listError = null;
-		const result = await listAuditEvents(buildQuery(filters, 0));
+		const result = await listAuditEvents(buildQuery(nextFilters, 0));
 		if (result.ok) {
 			rows = result.data.data;
 			total = result.data.total;
@@ -165,7 +175,17 @@
 		loadingMore = true;
 		const result = await listAuditEvents(buildQuery(filters, rows.length));
 		if (result.ok) {
-			rows = [...rows, ...result.data.data];
+			// The log audits its own reads: every list call appends one
+			// `audit.list` row at the top, so the newest-first page
+			// shifts by one between calls and page N+1's first row
+			// duplicates page N's last row (verified: page 2 overlaps
+			// page 1 by exactly 1 row). Appending it verbatim gives the
+			// keyed {#each} a duplicate row.id, which breaks the Svelte
+			// flush mid-update: the button stays "Memuat..." and the
+			// count stays put even though the fetch returned 200 with
+			// 100 rows (B4, Dec 2026). Drop rows we already hold.
+			const seen = new Set(rows.map((row) => row.id));
+			rows = [...rows, ...result.data.data.filter((row) => !seen.has(row.id))];
 			total = result.data.total;
 			loadedAt = new Date();
 		} else {
@@ -180,21 +200,29 @@
 		refreshing = false;
 	}
 
-	function onFilterChange<K extends keyof AuditFilters>(key: K, value: AuditFilters[K]) {
+	async function onFilterChange<K extends keyof AuditFilters>(key: K, value: AuditFilters[K]) {
 		const next = { ...filters, [key]: value };
 		const url = applyFiltersToUrl(new URL($page.url), next);
+		// goto, not history.replaceState: replaceState does not notify
+		// the $page store, so `filters` — derived from
+		// $page.url.searchParams — stayed stale and loadFirstPage
+		// refetched with the OLD filters, while AdminReadState
+		// recreating the slot on the loading change reset the select
+		// to "Semua aksi" (B5, Dec 2026). goto updates $page, so the
+		// derived filters and the controls stay in sync with the URL.
 		// replaceState rather than pushState: typing in a filter should not
 		// fill the browser history with one entry per keystroke.
-		history.replaceState(history.state, '', url.toString());
+		await goto(url, { replaceState: true, keepFocus: true, noScroll: true });
 		// A filter change is a new query, not a continuation of the old
-		// list: reload from offset 0 rather than appending to stale rows.
-		void loadFirstPage();
+		// list: reload from offset 0 with the NEW filters rather than
+		// the derived ones (which may not have re-run yet).
+		void loadFirstPage(next);
 	}
 
-	function clearFilters() {
+	async function clearFilters() {
 		const url = applyFiltersToUrl(new URL($page.url), emptyFilters());
-		history.replaceState(history.state, '', url.toString());
-		void loadFirstPage();
+		await goto(url, { replaceState: true, keepFocus: true, noScroll: true });
+		void loadFirstPage(emptyFilters());
 	}
 
 	onMount(() => {
