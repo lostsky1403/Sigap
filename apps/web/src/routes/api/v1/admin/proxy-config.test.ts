@@ -35,16 +35,38 @@ describe('apiBase() migration contract', () => {
 		}
 	});
 
-	it('every proxy that fetches an upstream uses resolveApiBase', () => {
+	it('every proxy routes its upstream call through proxyUpstream or resolveApiBase', () => {
 		for (const file of walk(apiV1Root)) {
 			const src = readFileSync(file, 'utf8');
-			if (!src.includes('fetch(')) continue;
 			const rel = relative(apiV1Root, file).replace(/\\/g, '/');
-			expect(src, `${rel} must import resolveApiBase`).toMatch(
-				/import \{ resolveApiBase \} from '\$lib\/server\/upstream';/
-			);
-			expect(src, `${rel} must guard on 'unavailable'`).toMatch(
-				/if \('unavailable' in resolved\) return resolved\.unavailable;/
+			const viaHelper = /import \{ proxyUpstream \} from '\$lib\/server\/proxy';/.test(src);
+			const viaBase =
+				/import \{ resolveApiBase \} from '\$lib\/server\/upstream';/.test(src) &&
+				/if \('unavailable' in resolved\) return resolved\.unavailable;/.test(src);
+			expect(
+				viaHelper || viaBase,
+				`${rel} must route upstream calls through proxyUpstream or resolveApiBase`
+			).toBe(true);
+		}
+	});
+
+	it('no proxy fetches the upstream directly, except the SSE beds stream', () => {
+		// A direct fetch is a hang waiting to happen: the timeout lives
+		// in proxyUpstream (DEFECT 2), and a route that bypasses it
+		// reintroduces the unbounded wait. The SSE beds proxy is the
+		// one exception: a stream is long-lived by design, and a
+		// timeout would kill it.
+		for (const file of walk(apiV1Root)) {
+			const src = readFileSync(file, 'utf8');
+			const rel = relative(apiV1Root, file).replace(/\\/g, '/');
+			if (rel === 'events/beds/+server.ts') {
+				expect(src, `${rel} must not route the SSE stream through the timeout helper`).not.toMatch(
+					/proxyUpstream/
+				);
+				continue;
+			}
+			expect(src, `${rel} must not call fetch( directly; use proxyUpstream`).not.toMatch(
+				/\bfetch\(/
 			);
 		}
 	});

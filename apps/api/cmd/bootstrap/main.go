@@ -23,6 +23,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sigap/sigap/apps/api/internal/dbpool"
 )
 
 const (
@@ -44,7 +46,9 @@ func run() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	pool, err := pgxpool.New(ctx, dbURL)
+	// One-shot, serial work: 2 connections, explicit via dbpool
+	// (DEFECT 2 — no pgxpool default anywhere in a shipped binary).
+	pool, err := dbpool.NewWithMaxConns(ctx, dbURL, dbpool.BootstrapMaxConns)
 	if err != nil {
 		return fmt.Errorf("connect to database: %w", err)
 	}

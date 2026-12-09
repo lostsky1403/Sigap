@@ -47,8 +47,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	"github.com/sigap/sigap/apps/api/internal/dbpool"
 	"github.com/sigap/sigap/apps/api/internal/notification"
 )
 
@@ -74,7 +73,9 @@ func run() error {
 		return fmt.Errorf("SIGAP_DATABASE_URL is required")
 	}
 
-	pool, err := pgxpool.New(context.Background(), dbURL)
+	// Sequential outbox loop: 4 connections, explicit via dbpool
+	// (DEFECT 2 — no pgxpool default anywhere in a shipped binary).
+	pool, err := dbpool.NewWithMaxConns(context.Background(), dbURL, dbpool.WorkerMaxConns)
 	if err != nil {
 		return fmt.Errorf("connect db: %w", err)
 	}

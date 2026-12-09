@@ -19,6 +19,7 @@ import (
 	"github.com/sigap/sigap/apps/api/internal/audit"
 	"github.com/sigap/sigap/apps/api/internal/auth"
 	"github.com/sigap/sigap/apps/api/internal/config"
+	"github.com/sigap/sigap/apps/api/internal/dbpool"
 	"github.com/sigap/sigap/apps/api/internal/events"
 	"github.com/sigap/sigap/apps/api/internal/grpc"
 	"github.com/sigap/sigap/apps/api/internal/handler"
@@ -313,8 +314,12 @@ func main() {
 	var auditSvc *audit.Service
 	var dbPool *pgxpool.Pool
 	dbURL := os.Getenv("SIGAP_DATABASE_URL")
+	// Pool sizing is explicit (internal/dbpool): pgxpool's default is
+	// max(4, NumCPU) = 4 on the 2-vCPU VPS, and a dashboard polling 4-5
+	// lists in parallel queued behind 4 connections (DEFECT 2).
+	// dbpool.New applies the documented 16, or SIGAP_DB_MAX_CONNS.
 	if dbURL != "" {
-		pool, err := pgxpool.New(context.Background(), dbURL)
+		pool, err := dbpool.New(context.Background(), dbURL)
 		if err != nil {
 			slog.Warn("SIGAP_DATABASE_URL set but failed to connect; audit logging disabled", "err", err)
 		} else {
@@ -551,7 +556,11 @@ func main() {
 	// per-route RBAC and audit logging attach to in later phases.
 	// RequirePermission enforces per-route RequiredPolicy using the actor
 	// injected by the selected auth provider. The order is:
-	//   RequestID → LimitBody → SecurityHeaders → TrustedProxy → DenyByDefault → Auth → Audit → RBAC → mux.
+	//   RequestID → RequestLogger → LimitBody → SecurityHeaders → TrustedProxy → DenyByDefault → Auth → Audit → RBAC → mux.
+	// RequestLogger sits inside RequestID (so a request ID exists to
+	// log) and outside everything else, so denied and unauthenticated
+	// requests are logged too — DEFECT 2's diagnosis found the API had
+	// logged 15 lines since boot, and a hung request left no trace.
 	injectAudit := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			next.ServeHTTP(w, r.WithContext(identity.ContextWithAudit(r.Context(), auditSvc)))
@@ -559,7 +568,7 @@ func main() {
 	}
 	handler := router.SecurityHeaders(router.TrustedProxy(router.DenyByDefault(auth.Middleware(provider)(injectAudit(identity.RequirePermission(mux))))))
 	handler = router.LimitRequestBody(256 << 10)(handler) // AUDIT-1001: 256KB max request body
-	handler = identity.RequestIDMiddleware(handler)
+	handler = identity.RequestIDMiddleware(identity.RequestLogger(handler))
 
 	// AUDIT-1001: configured http.Server with timeouts to prevent
 	// slowloris and resource exhaustion.

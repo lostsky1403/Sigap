@@ -1,24 +1,18 @@
 import type { RequestEvent, RequestHandler } from '@sveltejs/kit';
 import { authHeaders } from '$lib/server/auth';
-import { resolveApiBase } from '$lib/server/upstream';
+import { proxyUpstream } from '$lib/server/proxy';
 
-async function proxy(request: Request, path: string, event: RequestEvent): Promise<Response> {
-	const resolved = resolveApiBase();
-	if ('unavailable' in resolved) return resolved.unavailable;
-
-	const upstream = await fetch(`${resolved.base}${path}`, {
+async function proxy(
+	request: Request,
+	path: string,
+	event: RequestEvent
+): Promise<Response> {
+	return proxyUpstream(path, {
 		method: request.method,
 		headers: {
 			'Content-Type': 'application/json',
 			...authHeaders(event)
-		}
-	});
-	const text = await upstream.text();
-	return new Response(text, {
-		status: upstream.status,
-		headers: {
-			'Content-Type': upstream.headers.get('content-type') || 'application/json'
-		}
+		},
 	});
 }
 

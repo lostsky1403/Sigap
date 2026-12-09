@@ -65,6 +65,7 @@ const FALLBACK_MESSAGE: Record<ApiErrorKind, string> = {
 	rate_limited: 'Terlalu banyak permintaan. Coba lagi sebentar lagi.',
 	server: 'Layanan sedang bermasalah. Coba lagi nanti.',
 	network: 'Tidak dapat terhubung ke server. Periksa koneksi Anda.',
+	timeout: 'Permintaan ke server habis waktu. Coba lagi.',
 	aborted: 'Permintaan dibatalkan.',
 	unknown: 'Terjadi kesalahan. Coba lagi.'
 };
