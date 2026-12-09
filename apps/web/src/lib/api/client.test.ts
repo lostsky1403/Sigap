@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { apiFetch, apiFetchList, buildUrl } from './client';
+import { apiFetch, apiFetchEnvelope, apiFetchList, buildUrl } from './client';
 import {
 	isPermissionDenied,
 	isRetryable,
@@ -323,6 +323,122 @@ describe('check-in 401 is a wrong code, not an auth failure', () => {
 		expect(wrongCheckInCode({ kind: 'conflict', status: 409 })).toBe(false);
 		expect(wrongCheckInCode({ kind: 'forbidden', status: 403 })).toBe(false);
 		expect(wrongCheckInCode(null)).toBe(false);
+	});
+});
+
+/**
+ * `apiFetchEnvelope` keeps the whole `{success, ...}` body.
+ *
+ * The plain `apiFetch` unwraps any body carrying a `success` key down to
+ * `envelope.data`. That is right for the endpoints whose callers only want
+ * the payload — but it silently drops every sibling key, so an endpoint
+ * whose caller also needs `total` (the audit list, Dec 2026: the page read
+ * `result.data.total` off the unwrapped array, got `undefined`, and
+ * `rows.length` threw mid-flush, leaving `/admin/audit` on its spinner
+ * forever) must go through this wrapper instead. The two wrappers share
+ * one transport core, so their abort/network/malformed/!ok behaviour is
+ * identical by construction; only the 2xx shaping differs.
+ */
+describe('apiFetchEnvelope keeps the whole success envelope', () => {
+	interface Envelope {
+		success: boolean;
+		data: (typeof row)[];
+		total: number;
+		limit: number;
+		offset: number;
+	}
+
+	const row = {
+		id: '019a0000-0000-7000-8000-000000000001',
+		occurred_at: '2026-12-09T05:15:00Z',
+		actor_type: 'user',
+		action: 'audit.list',
+		action_label: 'Log audit dibaca',
+		event_hash: 'abcdef0123456789'
+	};
+
+	it('returns the whole body — total, limit, offset and rows together', async () => {
+		globalThis.fetch = vi.fn(async () =>
+			jsonResponse({
+				success: true,
+				data: [row],
+				total: 1,
+				limit: 100,
+				offset: 0
+			})
+		) as never;
+
+		const result = await apiFetchEnvelope<Envelope>('/api/v1/admin/audit-events');
+		expect(result.ok).toBe(true);
+		if (result.ok) {
+			expect(result.data.total).toBe(1);
+			expect(result.data.limit).toBe(100);
+			expect(result.data.offset).toBe(0);
+			expect(result.data.data).toHaveLength(1);
+			expect(result.data.data[0].action).toBe('audit.list');
+		}
+	});
+
+	it('keeps total across pages while data is only the current page', async () => {
+		globalThis.fetch = vi.fn(async () =>
+			jsonResponse({ success: true, data: [row], total: 250, limit: 100, offset: 100 })
+		) as never;
+
+		const result = await apiFetchEnvelope<Envelope>(
+			'/api/v1/admin/audit-events?limit=100&offset=100'
+		);
+		expect(result.ok).toBe(true);
+		if (result.ok) {
+			expect(result.data.total).toBe(250);
+			expect(result.data.data).toHaveLength(1);
+		}
+	});
+
+	it('reports {success: false} as a failure with the backend message', async () => {
+		globalThis.fetch = vi.fn(async () =>
+			jsonResponse({ success: false, error: 'Akses ditolak.' })
+		) as never;
+
+		const result = await apiFetchEnvelope<Envelope>('/api/v1/admin/audit-events');
+		expect(result.ok).toBe(false);
+		if (!result.ok) expect(result.error.message).toBe('Akses ditolak.');
+	});
+
+	it('returns a body without a success key untouched', async () => {
+		globalThis.fetch = vi.fn(async () =>
+			jsonResponse({ status: 'ok', service: 'sigap-api' })
+		) as never;
+
+		const result = await apiFetchEnvelope<{ status: string }>('/health');
+		expect(result.ok).toBe(true);
+		if (result.ok) expect(result.data.status).toBe('ok');
+	});
+
+	it('returns undefined data for an empty-bodied success', async () => {
+		globalThis.fetch = vi.fn(async () => new Response(null, { status: 204 })) as never;
+		const result = await apiFetchEnvelope('/api/v1/admin/audit-events');
+		expect(result.ok).toBe(true);
+	});
+
+	it('survives a malformed JSON body as a failure', async () => {
+		globalThis.fetch = vi.fn(async () => jsonResponse('{not json')) as never;
+		const result = await apiFetchEnvelope('/api/v1/admin/audit-events');
+		expect(result.ok).toBe(false);
+		if (!result.ok) expect(result.error.kind).toBe('unknown');
+	});
+
+	it('maps a non-2xx envelope failure the same way apiFetch does', async () => {
+		globalThis.fetch = vi.fn(async () =>
+			jsonResponse({ success: false, error: 'Akses ditolak.' }, { status: 403 })
+		) as never;
+
+		const result = await apiFetchEnvelope<Envelope>('/api/v1/admin/audit-events');
+		expect(result.ok).toBe(false);
+		if (!result.ok) {
+			expect(result.error.kind).toBe('forbidden');
+			expect(result.error.status).toBe(403);
+			expect(result.error.message).toBe('Akses ditolak.');
+		}
 	});
 });
 

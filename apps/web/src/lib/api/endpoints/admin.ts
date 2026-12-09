@@ -1,4 +1,4 @@
-import { apiFetch, apiFetchList, type ApiResult } from '../client';
+import { apiFetch, apiFetchEnvelope, apiFetchList, type ApiResult } from '../client';
 import type {
 	AdminAppointment,
 	AdminAppointmentCreateResult,
@@ -765,17 +765,27 @@ export interface AuditQuery {
 }
 
 /**
- * Reads the append-only audit log (P-18). Uses apiFetch, not apiFetchList:
- * the envelope carries `total` alongside `data`, and the page needs the
- * total for its "Menampilkan X dari Y" line and its load-more control.
- * The Go handler answers the bare envelope (no `success` key), so apiFetch
- * hands the whole body back as the typed response.
+ * Reads the append-only audit log (P-18). Uses apiFetchEnvelope, not
+ * apiFetch and not apiFetchList: the envelope carries `total` alongside
+ * `data`, and the page needs the total for its "Menampilkan X dari Y"
+ * line and its load-more control.
+ *
+ * The Go handler answers the standard envelope `{success: true, data,
+ * total, limit, offset}` — `total` at the top level, `data` the array
+ * of rows, nothing nested inside `data`. The plain `apiFetch` unwraps
+ * any body carrying a `success` key down to `envelope.data`, so it
+ * handed the page a bare array: `result.data.total` and
+ * `result.data.data` were both `undefined`, and `rows.length` threw a
+ * TypeError mid-flush, leaving `/admin/audit` on its loading spinner
+ * forever (Dec 2026). `apiFetchEnvelope` returns the whole body, so
+ * the page's `result.data.data` / `result.data.total` reads are true
+ * again. The page itself and the Go handler are unchanged.
  */
 export function listAuditEvents(
 	query: AuditQuery = {},
 	signal?: AbortSignal
 ): Promise<ApiResult<AuditListResponse>> {
-	return apiFetch<AuditListResponse>('/api/v1/admin/audit-events', {
+	return apiFetchEnvelope<AuditListResponse>('/api/v1/admin/audit-events', {
 		signal,
 		query
 	});
