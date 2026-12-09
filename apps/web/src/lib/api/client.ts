@@ -161,16 +161,36 @@ function errorResult(status: number, body: unknown): ApiError {
 }
 
 /**
- * Performs one API call and normalizes the outcome.
+ * The shared transport core behind `apiFetch` and `apiFetchEnvelope`.
  *
- * Returns a result rather than throwing. A route that renders a list has to
- * handle failure on every path, and a result type makes that path impossible to
- * leave out — while also keeping an abort from surfacing as an unhandled
- * rejection when the user navigates mid-request.
+ * One fetch, one body read, one set of abort/timeout/network/!ok rules —
+ * the two wrappers below differ ONLY in how they shape a 2xx body (see
+ * the unwrap rules on each). Splitting the fetch itself into two copies
+ * would let the two drift apart on exactly the paths that are hardest
+ * to notice: an abort reported as a failure, a 405 with no body, a
+ * malformed 200, a timeout reported as an abort.
+ *
+ * A non-2xx response is already a failure here, with the backend message
+ * kept (`errorResult`); a malformed 2xx body is a failure too, and a 204
+ * (no payload) is a success with `undefined` data. Only a well-formed
+ * 2xx body with a payload reaches `shape`, which is the one place the
+ * wrappers differ. The D2 timeout (20 s default) bounds the fetch AND
+ * the body read, and a late answer is a `timeout`, not a success.
+ *
+ * `shape` runs INSIDE this function, in the same microtask as the body
+ * read — deliberately. The wrappers return this promise directly rather
+ * than awaiting it in their own async function, so `apiFetch` keeps the
+ * exact microtask timing it always had: an extra `await` hop here flips
+ * a latent race in the booking page, where the service-unit select
+ * renders before its options arrive and a test changes the value in the
+ * window between the two (Dec 2026: extracting the core with an
+ * `await requestJson(...)` broke 16 citizen-flows tests with no
+ * behavioural change at all, only one added tick).
  */
-export async function apiFetch<T>(
+async function requestJson<T>(
 	path: string,
-	options: ApiFetchOptions = {}
+	options: ApiFetchOptions,
+	shape: (parsed: unknown, response: Response) => ApiResult<T>
 ): Promise<ApiResult<T>> {
 	const { method = 'GET', body, signal, timeoutMs = API_FETCH_TIMEOUT_MS, query, headers = {} } = options;
 	const url = buildUrl(path, query);
@@ -249,26 +269,94 @@ export async function apiFetch<T>(
 		};
 	}
 
-	// 204 and friends: a success with no payload to unwrap.
+	// 204 and friends: a success with no payload to shape.
 	if (parsed === undefined) {
 		return { ok: true, data: undefined as T };
 	}
 
+	return shape(parsed, response);
+}
+
+/**
+ * Performs one API call and normalizes the outcome.
+ *
+ * Returns a result rather than throwing. A route that renders a list has to
+ * handle failure on every path, and a result type makes that path impossible to
+ * leave out — while also keeping an abort from surfacing as an unhandled
+ * rejection when the user navigates mid-request.
+ *
+ * Unwrap rule: a 2xx body carrying a `success` key is an envelope, and only
+ * `envelope.data` is returned. A body without that key — a proxy or a health
+ * endpoint that answers bare — is handed back untouched, and a 204 (no
+ * payload at all) returns `undefined`. That unwrap is the whole contract:
+ * any caller that ALSO needs a sibling key of the envelope (`total`,
+ * `limit`, `offset`) must use `apiFetchEnvelope` instead, because after
+ * this unwrap those keys no longer exist anywhere the caller can reach.
+ */
+export function apiFetch<T>(
+	path: string,
+	options: ApiFetchOptions = {}
+): Promise<ApiResult<T>> {
 	// Unwrap {success, data}. When the body is already the payload — a proxy or
 	// a health endpoint that answers bare — hand it back untouched rather than
 	// returning undefined, which is the failure this shape is meant to avoid.
-	if (typeof parsed === 'object' && parsed !== null && 'success' in parsed) {
-		const envelope = parsed as ApiEnvelope<T> | ApiErrorEnvelope;
-		if (envelope.success === false) {
-			return {
-				ok: false,
-				error: { kind: 'unknown', status: response.status, message: envelope.error, body: parsed }
-			};
+	return requestJson<T>(path, options, (parsed, response) => {
+		if (typeof parsed === 'object' && parsed !== null && 'success' in parsed) {
+			const envelope = parsed as ApiEnvelope<T> | ApiErrorEnvelope;
+			if (envelope.success === false) {
+				return {
+					ok: false,
+					error: { kind: 'unknown', status: response.status, message: envelope.error, body: parsed }
+				};
+			}
+			return { ok: true, data: envelope.data };
 		}
-		return { ok: true, data: envelope.data };
-	}
+		return { ok: true, data: parsed as T };
+	});
+}
 
-	return { ok: true, data: parsed as T };
+/**
+ * Performs one API call and returns the WHOLE 2xx body, envelope and all.
+ *
+ * The same transport core and failure rules as `apiFetch` — abort, timeout,
+ * network, malformed, and non-2xx behave identically — but the success
+ * shaping is the opposite:
+ *
+ *   - A 2xx body `{success: true, data, total, ...}` is returned ENTIRE as
+ *     `T`. Nothing is unwrapped, so sibling keys (`total`, `limit`,
+ *     `offset`) survive. This is the wrapper for endpoints whose caller
+ *     needs more than the payload — the audit list is the one that does.
+ *   - A 2xx body `{success: false, error}` is a failure, with the backend
+ *     message, exactly as `apiFetch` reports it.
+ *   - A 2xx body WITHOUT a `success` key is returned untouched, same as
+ *     `apiFetch`: a bare payload is already the whole answer.
+ *   - A 204 (no payload) returns `undefined`, same as `apiFetch`.
+ *
+ * Why this exists instead of teaching every caller to re-fetch: the plain
+ * `apiFetch` unwrap drops `total`, and the audit page reads
+ * `result.data.total` — so the unwrapped array gave it `undefined` and
+ * `rows.length` threw a TypeError mid-flush, leaving `/admin/audit` on its
+ * loading spinner forever (Dec 2026). Keeping the envelope whole here is
+ * the fix; the page itself needed no change.
+ */
+export function apiFetchEnvelope<T>(
+	path: string,
+	options: ApiFetchOptions = {}
+): Promise<ApiResult<T>> {
+	return requestJson<T>(path, options, (parsed, response) => {
+		if (typeof parsed === 'object' && parsed !== null && 'success' in parsed) {
+			const envelope = parsed as ApiEnvelope<unknown> | ApiErrorEnvelope;
+			if (envelope.success === false) {
+				return {
+					ok: false,
+					error: { kind: 'unknown', status: response.status, message: envelope.error, body: parsed }
+				};
+			}
+			// success === true: the whole envelope IS the typed response.
+			return { ok: true, data: parsed as T };
+		}
+		return { ok: true, data: parsed as T };
+	});
 }
 
 /**
