@@ -9,11 +9,13 @@
 	import AdminStatusBadge, { activeStateIcon } from '$lib/admin/AdminStatusBadge.svelte';
 	import ForbiddenPanel from '$lib/ui/ForbiddenPanel.svelte';
 	import ScheduleEditor from '$lib/admin/ScheduleEditor.svelte';
+	import ServiceUnitEditor from '$lib/admin/ServiceUnitEditor.svelte';
 	import AdminConfirmDialog from '$lib/admin/AdminConfirmDialog.svelte';
 	import AdminMutationFeedback from '$lib/admin/AdminMutationFeedback.svelte';
 	import { RADIUS } from '$lib/design/tokens';
 	import {
 		createSchedule,
+		createServiceUnit,
 		getScheduleMutationOptions,
 		listFacilities,
 		listPractitioners,
@@ -25,7 +27,14 @@
 	import { formatClockTime, formatDate } from '$lib/domain/format';
 	import { isEmptyScope, ORDINARY_EMPTY_DESCRIPTION } from '$lib/admin/readState';
 	import { runAdminMutation } from '$lib/admin/adminMutation';
+	import { mutationFailure } from '$lib/admin/mutationFailure';
+	import { announce } from '$lib/admin/announcer';
+	import { pushToast } from '$lib/admin/toastStore';
 	import { toScheduleRequest } from '$lib/admin/scheduleForm';
+	import {
+		toServiceUnitCreateRequest,
+		type ServiceUnitFormValues
+	} from '$lib/admin/serviceUnitForm';
 	import { getSession, subscribeToSession } from '$lib/stores/session';
 	import type { ApiError } from '$lib/api/errors';
 	import type {
@@ -324,6 +333,83 @@
 			saveError = outcome.failure.message;
 		}
 	}
+
+	/* ------------------------- D1: service units -------------------------- */
+
+	/**
+	 * The service unit being created. There is no edit: a unit is created
+	 * active and renaming or deactivating one is a follow-up, not this fix.
+	 *
+	 * The create button lives on THIS page, not in a ninth sidebar
+	 * destination — the admin nav is frozen at eight entries, and the
+	 * unit is a prerequisite of the schedule, so the entry point sits
+	 * beside "Jadwal baru". The facility list comes from the same
+	 * mutation options as the schedule editor, because creating a unit
+	 * needs exactly the permission the options already prove:
+	 * `schedule.manage` at that facility.
+	 */
+	let unitEditorOpen = false;
+	let unitSaving = false;
+	let unitSaveError = '';
+	let unitEditorRef: { reset: () => void; submit: () => void } | null = null;
+
+	function openUnitCreate() {
+		unitEditorRef?.reset();
+		unitSaveError = '';
+		unitEditorOpen = true;
+	}
+
+	function closeUnitEditor() {
+		unitEditorOpen = false;
+		unitSaveError = '';
+	}
+
+	/** Re-reads the unit list so the table's service column can name the new unit. */
+	async function reloadUnits() {
+		const result = await listServiceUnits();
+		if (result.ok) {
+			units = result.data;
+		}
+	}
+
+	/**
+	 * Create. This does NOT go through runAdminMutation: that helper's
+	 * success wording is a status transition ("dipindahkan dari ... ke
+	 * ..."), and a creation is not one — the appointments page makes
+	 * the same choice for its create for the same reason.
+	 *
+	 * The options are re-read BEFORE the success is announced, so the
+	 * new unit is already in the schedule editor's dropdown when the
+	 * operator is told it exists. A failure keeps the form open with
+	 * the server's own wording — the operator's typed values survive a
+	 * rejection.
+	 */
+	async function handleUnitSubmit(values: ServiceUnitFormValues) {
+		unitSaving = true;
+		unitSaveError = '';
+		const result = await createServiceUnit(
+			values.facility_id,
+			toServiceUnitCreateRequest(values)
+		);
+		unitSaving = false;
+		if (!result.ok) {
+			unitSaveError = mutationFailure(result.error, hasSession).message;
+			return;
+		}
+		await loadMutationOptions();
+		await reloadUnits();
+		const facilityLabel =
+			mutationOptions?.facilities.find((facility) => facility.id === values.facility_id)
+				?.name ?? '';
+		announce(
+			`Unit layanan ${values.name.trim()} dibuat${facilityLabel ? ` di ${facilityLabel}` : ''}. Unit sudah aktif dan dapat dipilih saat membuat jadwal.`
+		);
+		pushToast(
+			`Unit layanan ${values.name.trim()} dibuat dan sudah dapat dipilih saat membuat jadwal.`,
+			{ title: 'Unit layanan dibuat' }
+		);
+		unitEditorOpen = false;
+	}
 </script>
 
 <div class="sigap-admin-page">
@@ -347,6 +433,12 @@
 		The button is NOT rendered when the affordance read FAILED, only when it
 		succeeded with an empty list — those are different states and the failure
 		one is reported below.
+
+		D1: "Unit layanan baru" sits beside "Jadwal baru" under the same gate.
+		A schedule cannot be built without a unit, and before D1 there was no
+		way to create one anywhere — so the prerequisite is offered where it
+		is needed, not in a ninth sidebar destination (the nav is frozen at
+		eight).
 	-->
 	{#if editorAvailable || optionsLoading}
 		<div class="sigap-admin-actions">
@@ -358,6 +450,15 @@
 				on:click={openCreate}
 			>
 				{optionsLoading ? 'Memuat...' : 'Jadwal baru'}
+			</button>
+			<button
+				type="button"
+				class="sigap-admin-actions__secondary"
+				style:border-radius={RADIUS.control}
+				disabled={optionsLoading}
+				on:click={openUnitCreate}
+			>
+				{optionsLoading ? 'Memuat...' : 'Unit layanan baru'}
 			</button>
 		</div>
 	{/if}
@@ -555,6 +656,39 @@
 	/>
 </AdminConfirmDialog>
 
+<!--
+	D1: the service unit creator, in the same shared dialog.
+
+	The facilities offered are the schedule mutation options: creating a
+	unit needs `schedule.manage` at the facility, which is exactly what
+	that list proves. The dialog closes only on success, after the
+	options have been re-read — so the new unit is already in the
+	schedule editor's dropdown when the operator goes back to it.
+-->
+<AdminConfirmDialog
+	open={unitEditorOpen}
+	title="Unit layanan baru"
+	description="Buat unit layanan di fasilitas yang Anda kelola. Unit baru langsung aktif dan dapat dipilih saat membuat jadwal maupun janji temu."
+	confirmLabel="Tambah unit layanan"
+	confirmVariant="primary"
+	busy={unitSaving}
+	onCancel={closeUnitEditor}
+	onConfirm={() => {
+		unitEditorRef?.submit();
+	}}
+>
+	<ServiceUnitEditor
+		bind:this={unitEditorRef}
+		hideActions
+		facilities={mutationOptions?.facilities ?? []}
+		facilitiesLoading={optionsLoading}
+		busy={unitSaving}
+		submitError={unitSaveError}
+		onSubmit={handleUnitSubmit}
+		onCancel={closeUnitEditor}
+	/>
+</AdminConfirmDialog>
+
 <AdminMutationFeedback />
 
 <style>
@@ -587,6 +721,31 @@
 	}
 
 	.sigap-admin-actions__primary:focus-visible {
+		outline: 2px solid var(--sigap-primary);
+		outline-offset: 2px;
+	}
+
+	/* D1: the secondary entry point for creating the schedule's prerequisite. */
+	.sigap-admin-actions__secondary {
+		height: var(--sigap-control-admin-comfortable);
+		padding: 0 var(--sigap-space-4);
+		font: inherit;
+		font-size: var(--sigap-type-body);
+		font-weight: 500;
+		color: var(--sigap-primary);
+		background-color: var(--sigap-surface);
+		/* A control boundary: this is a button. */
+		border: 1px solid var(--sigap-border);
+		cursor: pointer;
+	}
+
+	.sigap-admin-actions__secondary:disabled {
+		color: var(--sigap-muted);
+		border-color: var(--sigap-muted);
+		cursor: not-allowed;
+	}
+
+	.sigap-admin-actions__secondary:focus-visible {
 		outline: 2px solid var(--sigap-primary);
 		outline-offset: 2px;
 	}
