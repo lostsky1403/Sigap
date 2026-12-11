@@ -274,6 +274,73 @@
 		<code>audit.list</code>.
 	</p>
 
+	<form class="sigap-audit-filters" on:submit|preventDefault>
+		<label class="sigap-audit-filter">
+			<span>Aksi</span>
+			<select
+				value={filters.action}
+				on:change={(event) =>
+					onFilterChange('action', (event.currentTarget as HTMLSelectElement).value)}
+			>
+				<option value="">Semua aksi</option>
+				{#each ACTION_OPTIONS as option (option.value)}
+					<option value={option.value}>{option.label}</option>
+				{/each}
+			</select>
+		</label>
+		<label class="sigap-audit-filter">
+			<span>Aktor</span>
+			<select
+				value={filters.actor_type}
+				on:change={(event) =>
+					onFilterChange('actor_type', (event.currentTarget as HTMLSelectElement).value)}
+			>
+				<option value="">Semua aktor</option>
+				{#each Object.entries(ACTOR_TYPE_LABEL) as [value, label] (value)}
+					<option {value}>{label}</option>
+				{/each}
+			</select>
+		</label>
+		<label class="sigap-audit-filter">
+			<span>Dari</span>
+			<input
+				type="datetime-local"
+				value={filters.from}
+				on:change={(event) =>
+					onFilterChange('from', (event.currentTarget as HTMLInputElement).value)}
+			/>
+		</label>
+		<label class="sigap-audit-filter">
+			<span>Sampai</span>
+			<input
+				type="datetime-local"
+				value={filters.to}
+				on:change={(event) =>
+					onFilterChange('to', (event.currentTarget as HTMLInputElement).value)}
+			/>
+		</label>
+		<label class="sigap-audit-filter">
+			<span>ID permintaan</span>
+			<input
+				type="search"
+				placeholder="req_…"
+				value={filters.request_id}
+				on:input={(event) =>
+					onFilterChange('request_id', (event.currentTarget as HTMLInputElement).value)}
+			/>
+		</label>
+		{#if hasActiveFilters(filters)}
+			<button
+				type="button"
+				class="sigap-audit-filters__reset"
+				style:border-radius={RADIUS.control}
+				on:click={clearFilters}
+			>
+				Hapus filter
+			</button>
+		{/if}
+	</form>
+
 	<AdminReadState
 		loading={listLoading}
 		error={listError}
@@ -283,73 +350,6 @@
 		emptyDescription="Tidak ada kejadian yang tercatat untuk filter saat ini."
 		onRetry={() => void loadFirstPage()}
 	>
-		<form class="sigap-audit-filters" on:submit|preventDefault>
-			<label class="sigap-audit-filter">
-				<span>Aksi</span>
-				<select
-					value={filters.action}
-					on:change={(event) =>
-						onFilterChange('action', (event.currentTarget as HTMLSelectElement).value)}
-				>
-					<option value="">Semua aksi</option>
-					{#each ACTION_OPTIONS as option (option.value)}
-						<option value={option.value}>{option.label}</option>
-					{/each}
-				</select>
-			</label>
-			<label class="sigap-audit-filter">
-				<span>Aktor</span>
-				<select
-					value={filters.actor_type}
-					on:change={(event) =>
-						onFilterChange('actor_type', (event.currentTarget as HTMLSelectElement).value)}
-				>
-					<option value="">Semua aktor</option>
-					{#each Object.entries(ACTOR_TYPE_LABEL) as [value, label] (value)}
-						<option {value}>{label}</option>
-					{/each}
-				</select>
-			</label>
-			<label class="sigap-audit-filter">
-				<span>Dari</span>
-				<input
-					type="datetime-local"
-					value={filters.from}
-					on:change={(event) =>
-						onFilterChange('from', (event.currentTarget as HTMLInputElement).value)}
-				/>
-			</label>
-			<label class="sigap-audit-filter">
-				<span>Sampai</span>
-				<input
-					type="datetime-local"
-					value={filters.to}
-					on:change={(event) =>
-						onFilterChange('to', (event.currentTarget as HTMLInputElement).value)}
-				/>
-			</label>
-			<label class="sigap-audit-filter">
-				<span>ID permintaan</span>
-				<input
-					type="search"
-					placeholder="req_…"
-					value={filters.request_id}
-					on:input={(event) =>
-						onFilterChange('request_id', (event.currentTarget as HTMLInputElement).value)}
-				/>
-			</label>
-			{#if hasActiveFilters(filters)}
-				<button
-					type="button"
-					class="sigap-audit-filters__reset"
-					style:border-radius={RADIUS.control}
-					on:click={clearFilters}
-				>
-					Hapus filter
-				</button>
-			{/if}
-		</form>
-
 		{#if rows.length === 0}
 			<div class="sigap-admin-nomatch" style:border-radius={RADIUS.panel} role="status">
 				<p class="sigap-admin-nomatch__title">Tidak ada kejadian yang cocok</p>
