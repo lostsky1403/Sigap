@@ -189,3 +189,50 @@ describe('audit page action filter (B5)', () => {
 		expect((screen.getByLabelText('Aksi') as HTMLSelectElement).value).toBe('');
 	});
 });
+
+describe('audit page empty filter result (filter kosong)', () => {
+	it('keeps the filter bar visible when the filter matches zero rows', async () => {
+		render(AuditPage);
+		await waitFor(() => expect(screen.getByText(/Menampilkan 100 dari 270 kejadian/)).toBeTruthy());
+
+		const select = screen.getByLabelText('Aksi') as HTMLSelectElement;
+		await fireEvent.change(select, { target: { value: 'facility.deleted' } });
+
+		// The filtered fetch returns zero rows — `facility.deleted` has no
+		// row in the 270-row universe. On the unfixed page AdminReadState
+		// rendered only the EmptyState and the whole filter form vanished,
+		// so the operator could not see or clear the filter.
+		await waitFor(
+			() => expect(fetchUrls().some((url) => url.includes('action=facility.deleted'))).toBe(true),
+			{ timeout: 5000 }
+		);
+		await waitFor(() => expect(screen.getByText('Belum ada kejadian audit')).toBeTruthy());
+		expect(rowCount()).toBe(0);
+		// The filter bar must stay: the select keeps the chosen value and
+		// the reset button stays reachable.
+		expect((screen.getByLabelText('Aksi') as HTMLSelectElement).value).toBe('facility.deleted');
+		expect(screen.getByRole('button', { name: 'Hapus filter' })).toBeTruthy();
+	});
+
+	it('clearing the filter from the empty result brings the list back', async () => {
+		render(AuditPage);
+		await waitFor(() => expect(screen.getByText(/Menampilkan 100 dari 270 kejadian/)).toBeTruthy());
+
+		const select = screen.getByLabelText('Aksi') as HTMLSelectElement;
+		await fireEvent.change(select, { target: { value: 'facility.deleted' } });
+		await waitFor(() => expect(screen.getByText('Belum ada kejadian audit')).toBeTruthy());
+		expect((screen.getByLabelText('Aksi') as HTMLSelectElement).value).toBe('facility.deleted');
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Hapus filter' }));
+		await waitFor(
+			() =>
+				expect(
+					fetchUrls().some((url) => url.includes('/api/v1/admin/audit-events') && !url.includes('action='))
+				).toBe(true),
+			{ timeout: 5000 }
+		);
+		await waitFor(() => expect(screen.getByText(/Menampilkan 100 dari 27[12] kejadian/)).toBeTruthy());
+		expect(rowCount()).toBe(100);
+		expect((screen.getByLabelText('Aksi') as HTMLSelectElement).value).toBe('');
+	});
+});
