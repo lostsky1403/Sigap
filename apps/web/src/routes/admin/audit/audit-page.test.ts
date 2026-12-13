@@ -55,7 +55,7 @@ function auditRow(id: string, action = 'audit.list'): AuditEventRow {
 		actor_type: 'user',
 		actor_email: 'admin@sigap.local',
 		action,
-		action_label: action === 'appointment.created' ? 'Janji dibuat' : 'Log audit dibaca',
+		action_label: action === 'appointment.created' ? 'Janji temu dibuat' : 'Log audit dibaca',
 		resource_type: 'audit',
 		metadata: {},
 		event_hash: 'abcdef0123456789'
@@ -165,7 +165,7 @@ describe('audit page action filter (B5)', () => {
 		expect((screen.getByLabelText('Aksi') as HTMLSelectElement).value).toBe('appointment.created');
 		// Every visible row is the chosen action.
 		for (const cell of Array.from(document.querySelectorAll('tbody tr td:nth-child(3)'))) {
-			expect(cell.textContent).toBe('Janji dibuat');
+			expect(cell.textContent).toBe('Janji temu dibuat');
 		}
 	});
 

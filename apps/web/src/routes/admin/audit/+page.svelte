@@ -45,30 +45,33 @@
 
 	onDestroy(() => unsubscribeSession?.());
 
-	/** The actions the codebase actually emits, with the server's labels. */
+	/**
+	 * Filter options for the actions operators look up, with the server's
+	 * row labels verbatim (`auditActionLabels` in the Go handler). The
+	 * label here and the label on the row must stay identical — they
+	 * drifted once ("Janji dibuat" vs "Janji temu dibuat", eight options
+	 * naming actions the server never emits), and
+	 * audit-action-labels.test.ts now pins the two sides together.
+	 */
 	const ACTION_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
-		{ value: 'appointment.created', label: 'Janji dibuat' },
-		{ value: 'appointment.cancelled', label: 'Janji dibatalkan' },
-		{ value: 'appointment.claimed', label: 'Janji diklaim' },
+		{ value: 'appointment.created', label: 'Janji temu dibuat' },
+		{ value: 'appointment.cancelled', label: 'Janji temu dibatalkan' },
+		{ value: 'appointment.claimed', label: 'Janji temu ditautkan ke akun' },
 		{ value: 'consent.granted', label: 'Persetujuan diberikan' },
 		{ value: 'consent.withdrawn', label: 'Persetujuan ditarik' },
-		{ value: 'facility.created', label: 'Faskes dibuat' },
-		{ value: 'facility.updated', label: 'Faskes diubah' },
-		{ value: 'facility.deactivated', label: 'Faskes dinonaktifkan' },
-		{ value: 'facility.reactivated', label: 'Faskes diaktifkan' },
-		{ value: 'facility.deleted', label: 'Faskes dihapus' },
-		{ value: 'user.created', label: 'Pengguna dibuat' },
-		{ value: 'user.updated', label: 'Pengguna diubah' },
-		{ value: 'user.role_granted', label: 'Peran diberikan' },
-		{ value: 'user.role_revoked', label: 'Peran dicabut' },
+		{ value: 'facility.created', label: 'Fasilitas dibuat' },
+		{ value: 'facility.updated', label: 'Fasilitas diubah' },
+		{ value: 'facility.deactivated', label: 'Fasilitas dinonaktifkan' },
+		{ value: 'facility.reactivated', label: 'Fasilitas diaktifkan kembali' },
+		{ value: 'facility.deleted', label: 'Fasilitas dihapus' },
+		{ value: 'user.role.granted', label: 'Peran diberikan' },
+		{ value: 'user.role.revoked', label: 'Peran dicabut' },
 		{ value: 'organization.created', label: 'Organisasi dibuat' },
 		{ value: 'organization.updated', label: 'Organisasi diubah' },
 		{ value: 'practitioner.created', label: 'Praktisi dibuat' },
 		{ value: 'practitioner.updated', label: 'Praktisi diubah' },
-		{ value: 'practitioner.deactivated', label: 'Praktisi dinonaktifkan' },
-		{ value: 'queue.ticket_created', label: 'Tiket antrean dibuat' },
-		{ value: 'queue.ticket_called', label: 'Tiket antrean dipanggil' },
-		{ value: 'queue.ticket_completed', label: 'Tiket antrean selesai' },
+		{ value: 'queue.generate', label: 'Nomor antrean dibuat' },
+		{ value: 'queue.status_updated', label: 'Status antrean diubah' },
 		{ value: 'audit.list', label: 'Log audit dibaca' }
 	];
 

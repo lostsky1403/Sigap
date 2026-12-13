@@ -38,6 +38,11 @@ func TestAuditLabel_KnownAndUnknown(t *testing.T) {
 		{"facility.deactivated", "Fasilitas dinonaktifkan"},
 		{"facility.reactivated", "Fasilitas diaktifkan kembali"},
 		{"queue.generate", "Nomor antrean dibuat"},
+		{"queue.read", "Detail antrean dilihat"},
+		{"appointment.options", "Pilihan janji temu dilihat"},
+		{"user.role.granted", "Peran diberikan"},
+		{"user.role.revoked", "Peran dicabut"},
+		{"user.roles.update", "Peran pengguna diubah"},
 		{"authz.denied", "Akses ditolak (otorisasi)"},
 		// Unknown actions render as their raw name, never blank — a new
 		// action added by a later PR stays readable without a map update.
