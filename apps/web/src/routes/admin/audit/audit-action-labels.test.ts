@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -18,15 +18,35 @@ import { describe, expect, it } from 'vitest';
  * exactly the label the server puts on the row. A new option without a
  * server label, or a rename on only one side, fails here instead of
  * confusing the operator.
+ *
+ * It also pins coverage in the other direction. The dropdown once
+ * listed only mutations plus `audit.list`, so the actions filling
+ * production — `authz.denied` first, then the read/list actions —
+ * could not be filtered at all. Every action the Go code emits into
+ * `audit_events` must now be a dropdown option, or sit in
+ * EXCLUDED_ACTIONS below with the reason it stays out. Nothing may be
+ * left out silently, and no option may name an action the server
+ * never emits (the original phantom-option defect).
  */
 
 const here = dirname(fileURLToPath(import.meta.url));
 
 const pageSource = readFileSync(join(here, '+page.svelte'), 'utf-8');
-const auditGo = readFileSync(
-	join(here, '..', '..', '..', '..', '..', 'api', 'internal', 'handler', 'audit.go'),
-	'utf-8'
-);
+const apiRoot = join(here, '..', '..', '..', '..', '..', 'api');
+const auditGo = readFileSync(join(apiRoot, 'internal', 'handler', 'audit.go'), 'utf-8');
+
+/**
+ * Emitted-looking action strings that are deliberately NOT dropdown
+ * options, each with its reason. An action belongs here only when it
+ * never lands in `audit_events`; a real audit action the operator
+ * cannot filter is a defect, however noisy it is.
+ */
+const EXCLUDED_ACTIONS: ReadonlyMap<string, string> = new Map([
+	[
+		'queue_created',
+		'SSE frame action published to subscribers in queue.go, never written to audit_events (the audit row is queue.generate)'
+	]
+]);
 
 /** Dropdown options as written in the page: `{ value: '…', label: '…' }`. */
 function dropdownOptions(): Array<{ value: string; label: string }> {
@@ -43,6 +63,49 @@ function serverLabels(): Map<string, string> {
 	return new Map(
 		[...mapBody.matchAll(/"([a-z0-9_.]+)":\s+"([^"]+)"/g)].map((match) => [match[1], match[2]])
 	);
+}
+
+/**
+ * Every action string the Go code writes to `audit_events`, derived
+ * from the emission sites rather than a hand-kept list: the `log*`
+ * helpers take the action as a literal argument, and the two direct
+ * `audit.Event{...}` writes name it in the `Action:` field. Test files
+ * are skipped — fixtures are not production emissions.
+ */
+function emittedActions(): Set<string> {
+	const helpersWithActor = [
+		'logAccess',
+		'logQueueAccess',
+		'logServiceUnitAccess',
+		'logScheduleAccess',
+		'logAppointmentAccess',
+		'logPractitionerAccess',
+		'logUserAccess',
+		'logOrgAccess',
+		'logAdminConsentEvent'
+	];
+	const helpersWithoutActor = ['logBookingEvent', 'logConsentEvent', 'logPatientEvent'];
+	const patterns = [
+		new RegExp(`\\.(?:${helpersWithActor.join('|')})\\(\\s*r,\\s*actor,\\s*"([a-z0-9_.]+)"`, 'g'),
+		new RegExp(`\\.(?:${helpersWithoutActor.join('|')})\\(\\s*r,\\s*"([a-z0-9_.]+)"`, 'g'),
+		/\.log\(\s*actor,\s*"([a-z0-9_.]+)"/g,
+		/Action:\s*"([a-z0-9_.]+)"/g
+	];
+	const actions = new Set<string>();
+	const walk = (dir: string) => {
+		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+			const path = join(dir, entry.name);
+			if (entry.isDirectory()) walk(path);
+			else if (entry.name.endsWith('.go') && !entry.name.endsWith('_test.go')) {
+				const source = readFileSync(path, 'utf-8');
+				for (const pattern of patterns) {
+					for (const match of source.matchAll(pattern)) actions.add(match[1]);
+				}
+			}
+		}
+	};
+	walk(apiRoot);
+	return actions;
 }
 
 describe('audit action labels agree between dropdown and row', () => {
@@ -65,5 +128,29 @@ describe('audit action labels agree between dropdown and row', () => {
 	it('has no duplicate dropdown values', () => {
 		const values = dropdownOptions().map((option) => option.value);
 		expect(new Set(values).size).toBe(values.length);
+	});
+
+	it('offers every action the server emits, or excludes it explicitly', () => {
+		const offered = new Set(dropdownOptions().map((option) => option.value));
+		const missing = [...emittedActions()]
+			.filter((action) => !offered.has(action) && !EXCLUDED_ACTIONS.has(action))
+			.sort();
+		expect(
+			missing,
+			'actions written to audit_events that the operator cannot filter — add a dropdown option, or an EXCLUDED_ACTIONS entry with the reason'
+		).toEqual([]);
+	});
+
+	it('offers no phantom option the server never emits', () => {
+		const emitted = emittedActions();
+		const phantom = dropdownOptions()
+			.map((option) => option.value)
+			.filter((value) => !emitted.has(value) || EXCLUDED_ACTIONS.has(value));
+		expect(phantom).toEqual([]);
+	});
+
+	it('labels the facility column with the product term, not "Faskes"', () => {
+		expect(pageSource).toContain("{ label: 'Fasilitas', secondary: true }");
+		expect(pageSource).not.toContain("label: 'Faskes'");
 	});
 });

@@ -46,32 +46,74 @@
 	onDestroy(() => unsubscribeSession?.());
 
 	/**
-	 * Filter options for the actions operators look up, with the server's
-	 * row labels verbatim (`auditActionLabels` in the Go handler). The
-	 * label here and the label on the row must stay identical — they
-	 * drifted once ("Janji dibuat" vs "Janji temu dibuat", eight options
-	 * naming actions the server never emits), and
-	 * audit-action-labels.test.ts now pins the two sides together.
+	 * Filter options for every action the server emits, with the
+	 * server's row labels verbatim (`auditActionLabels` in the Go
+	 * handler). The label here and the label on the row must stay
+	 * identical — they drifted once ("Janji dibuat" vs "Janji temu
+	 * dibuat", eight options naming actions the server never emits),
+	 * and audit-action-labels.test.ts now pins the two sides together.
+	 *
+	 * Coverage is complete, not curated: the list once held only
+	 * mutations plus `audit.list`, so the actions filling production
+	 * (`authz.denied` first, then the read/list actions) could not be
+	 * filtered at all. The test derives the emitted set from the Go
+	 * emission sites and fails if an action is missing here without an
+	 * explicit, reasoned exclusion.
 	 */
 	const ACTION_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
 		{ value: 'appointment.created', label: 'Janji temu dibuat' },
 		{ value: 'appointment.cancelled', label: 'Janji temu dibatalkan' },
+		{ value: 'appointment.cancel.denied', label: 'Pembatalan janji temu ditolak' },
+		{ value: 'appointment.checked_in', label: 'Check-in janji temu' },
 		{ value: 'appointment.claimed', label: 'Janji temu ditautkan ke akun' },
+		{ value: 'appointment.claim.denied', label: 'Penautan janji temu ditolak' },
+		{ value: 'appointment.status_updated', label: 'Status janji temu diubah' },
+		{ value: 'appointment.list', label: 'Daftar janji temu dilihat' },
+		{ value: 'appointment.options', label: 'Pilihan janji temu dilihat' },
 		{ value: 'consent.granted', label: 'Persetujuan diberikan' },
 		{ value: 'consent.withdrawn', label: 'Persetujuan ditarik' },
+		{ value: 'consent.withdraw.denied', label: 'Penarikan persetujuan ditolak' },
 		{ value: 'facility.created', label: 'Fasilitas dibuat' },
 		{ value: 'facility.updated', label: 'Fasilitas diubah' },
 		{ value: 'facility.deactivated', label: 'Fasilitas dinonaktifkan' },
 		{ value: 'facility.reactivated', label: 'Fasilitas diaktifkan kembali' },
 		{ value: 'facility.deleted', label: 'Fasilitas dihapus' },
-		{ value: 'user.role.granted', label: 'Peran diberikan' },
-		{ value: 'user.role.revoked', label: 'Peran dicabut' },
-		{ value: 'organization.created', label: 'Organisasi dibuat' },
-		{ value: 'organization.updated', label: 'Organisasi diubah' },
+		{ value: 'facility.get', label: 'Detail fasilitas dilihat' },
+		{ value: 'facility.list', label: 'Daftar fasilitas dilihat' },
+		{ value: 'service_unit.created', label: 'Unit layanan dibuat' },
+		{ value: 'service_unit.updated', label: 'Unit layanan diubah' },
+		{ value: 'service_unit.get', label: 'Detail unit layanan dilihat' },
+		{ value: 'service_unit.list', label: 'Daftar unit layanan dilihat' },
+		{ value: 'schedule.created', label: 'Jadwal dibuat' },
+		{ value: 'schedule.updated', label: 'Jadwal diubah' },
+		{ value: 'schedule.get', label: 'Detail jadwal dilihat' },
+		{ value: 'schedule.list', label: 'Daftar jadwal dilihat' },
+		{ value: 'schedule.options', label: 'Pilihan jadwal dilihat' },
 		{ value: 'practitioner.created', label: 'Praktisi dibuat' },
 		{ value: 'practitioner.updated', label: 'Praktisi diubah' },
+		{ value: 'practitioner.get', label: 'Detail praktisi dilihat' },
+		{ value: 'practitioner.list', label: 'Daftar praktisi dilihat' },
+		{ value: 'practitioner.options', label: 'Pilihan praktisi dilihat' },
+		{ value: 'organization.created', label: 'Organisasi dibuat' },
+		{ value: 'organization.updated', label: 'Organisasi diubah' },
+		{ value: 'organization.get', label: 'Detail organisasi dilihat' },
+		{ value: 'organization.list', label: 'Daftar organisasi dilihat' },
+		{ value: 'user.role.granted', label: 'Peran diberikan' },
+		{ value: 'user.role.revoked', label: 'Peran dicabut' },
+		{ value: 'user.roles.update', label: 'Peran pengguna diubah' },
+		{ value: 'user.get', label: 'Detail pengguna dilihat' },
+		{ value: 'user.list', label: 'Daftar pengguna dilihat' },
+		{ value: 'role.list', label: 'Daftar peran dilihat' },
 		{ value: 'queue.generate', label: 'Nomor antrean dibuat' },
 		{ value: 'queue.status_updated', label: 'Status antrean diubah' },
+		{ value: 'queue.list', label: 'Daftar antrean dilihat' },
+		{ value: 'queue.read', label: 'Detail antrean dilihat' },
+		{ value: 'notification.list', label: 'Daftar notifikasi dilihat' },
+		{ value: 'notification.get', label: 'Detail notifikasi dilihat' },
+		{ value: 'notification.summary', label: 'Ringkasan notifikasi dilihat' },
+		{ value: 'notification.retry', label: 'Pengiriman notifikasi diulang' },
+		{ value: 'notification.cancel', label: 'Notifikasi dibatalkan' },
+		{ value: 'authz.denied', label: 'Akses ditolak (otorisasi)' },
 		{ value: 'audit.list', label: 'Log audit dibaca' }
 	];
 
@@ -369,7 +411,7 @@
 					{ label: 'Aktor' },
 					{ label: 'Aksi' },
 					{ label: 'Sumber daya', secondary: true },
-					{ label: 'Faskes', secondary: true },
+					{ label: 'Fasilitas', secondary: true },
 					{ label: 'Detail' }
 				]}
 			>
