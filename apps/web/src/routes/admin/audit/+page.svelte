@@ -116,7 +116,8 @@
 		{ value: 'notification.retry', label: 'Pengiriman notifikasi diulang' },
 		{ value: 'notification.cancel', label: 'Notifikasi dibatalkan' },
 		{ value: 'authz.denied', label: 'Akses ditolak (otorisasi)' },
-		{ value: 'audit.list', label: 'Log audit dibaca' }
+		{ value: 'audit.list', label: 'Log audit dibaca' },
+		{ value: 'audit.chain.genesis', label: 'Rantai audit v2 dimulai' }
 	];
 
 	const ACTOR_TYPE_LABEL: Record<string, string> = {

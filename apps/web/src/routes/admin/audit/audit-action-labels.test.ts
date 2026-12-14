@@ -105,6 +105,15 @@ function emittedActions(): Set<string> {
 		}
 	};
 	walk(apiRoot);
+	// Migration 0022 writes the chain genesis row from SQL, not Go. It is
+	// a real audit_events action the operator must be able to filter, so
+	// it joins the emitted set from its actual source instead of being
+	// excluded or hand-waved.
+	const genesisMigration = readFileSync(
+		join(apiRoot, '..', '..', 'packages', 'db', 'migrations', '0022_audit_chain_v2.sql'),
+		'utf-8'
+	);
+	if (genesisMigration.includes("'audit.chain.genesis'")) actions.add('audit.chain.genesis');
 	return actions;
 }
 

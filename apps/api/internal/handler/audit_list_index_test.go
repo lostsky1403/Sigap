@@ -59,8 +59,11 @@ func TestAuditList_UsesOccurredAtIndex(t *testing.T) {
 	}
 
 	listSQL := `
-		SELECT ae.id, ae.occurred_at, ae.actor_type, u.email, ae.action,
-		       ae.resource_type, ae.resource_id, ae.facility_id, f.name,
+		SELECT ae.id, ae.seq, ae.hash_version, ae.previous_hash,
+		       ae.occurred_at, ae.actor_type,
+		       COALESCE(u.email, ae.actor_label), ae.action,
+		       ae.resource_type, ae.resource_id, ae.facility_id,
+		       COALESCE(f.name, ae.facility_label),
 		       ae.request_id, ae.metadata, ae.event_hash
 		  FROM audit_events ae
 		  LEFT JOIN app_users u ON u.id = ae.actor_user_id
