@@ -94,8 +94,10 @@ func TestListAuditEvents_FiltersAndPagination(t *testing.T) {
 	facID := uuid.NewString()
 	seedOrgFacility(ctx, pool, facID, "Audit Facility", orgID)
 
-	// Three rows: two appointment.created (one at the facility, one
-	// global) and one consent.granted at the facility.
+	// Three seeded rows: two appointment.created (one at the facility,
+	// one global) and one consent.granted at the facility. Migration
+	// 0022's genesis row (audit.chain.genesis) is a fourth, real row in
+	// the unfiltered list.
 	rows := []struct {
 		action, resourceType, facilityID string
 	}{
@@ -132,12 +134,12 @@ func TestListAuditEvents_FiltersAndPagination(t *testing.T) {
 	}
 
 	_, body := call("")
-	if int(body["total"].(float64)) != 3 {
-		t.Errorf("unfiltered total=%v, want 3", body["total"])
+	if int(body["total"].(float64)) != 4 {
+		t.Errorf("unfiltered total=%v, want 4 (3 seeded + genesis)", body["total"])
 	}
 	data := body["data"].([]any)
-	if len(data) != 3 {
-		t.Fatalf("unfiltered rows=%d, want 3", len(data))
+	if len(data) != 4 {
+		t.Fatalf("unfiltered rows=%d, want 4 (3 seeded + genesis)", len(data))
 	}
 	// Newest-first is asserted loosely (all rows share NOW()): every row
 	// must carry its Indonesian label and no raw PII field.

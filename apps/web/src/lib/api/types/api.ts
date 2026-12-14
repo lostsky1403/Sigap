@@ -643,6 +643,11 @@ export interface NotificationOutboxRow {
  */
 export interface AuditEventRow {
 	id: string;
+	/** v2 chain position (1 = genesis); absent on pre-0022 legacy rows. */
+	seq?: number;
+	/** 1 = legacy unverified segment, 2 = full-row hash chain. */
+	hash_version?: number;
+	previous_hash?: string;
 	occurred_at: string;
 	actor_type: string;
 	actor_user_id?: string;

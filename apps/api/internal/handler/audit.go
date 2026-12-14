@@ -69,8 +69,15 @@ func (h *AuditHandler) WithAudit(a *audit.Service) *AuditHandler {
 // unknown actions render as their raw action string, never blank, so a
 // new action added by a later PR stays readable without a redeploy of
 // this map.
+// Seq/HashVersion/PreviousHash expose the v2 chain position so a reader
+// can verify ordering and linkage without trusting the server. Seq is
+// absent on pre-0022 legacy rows (hash_version 1), which are unverified
+// history — see docs/operations/audit-chain.md.
 type AuditEventRow struct {
 	ID           string         `json:"id"`
+	Seq          *int64         `json:"seq,omitempty"`
+	HashVersion  int            `json:"hash_version"`
+	PreviousHash *string        `json:"previous_hash,omitempty"`
 	OccurredAt   time.Time      `json:"occurred_at"`
 	ActorType    string         `json:"actor_type"`
 	ActorEmail   *string        `json:"actor_email,omitempty"`
@@ -149,6 +156,7 @@ var auditActionLabels = map[string]string{
 	"request_id.proof":           "Jejak permintaan diverifikasi",
 	"request_id.proof_sync":      "Jejak permintaan disinkronkan",
 	"audit.list":                 "Log audit dibaca",
+	"audit.chain.genesis":        "Rantai audit v2 dimulai",
 }
 
 // AuditLabel renders one action in plain Indonesian, falling back to the
@@ -204,8 +212,11 @@ func (h *AuditHandler) ListAuditEvents(w http.ResponseWriter, r *http.Request) {
 	}
 
 	listSQL := `
-		SELECT ae.id, ae.occurred_at, ae.actor_type, u.email, ae.action,
-		       ae.resource_type, ae.resource_id, ae.facility_id, f.name,
+		SELECT ae.id, ae.seq, ae.hash_version, ae.previous_hash,
+		       ae.occurred_at, ae.actor_type,
+		       COALESCE(u.email, ae.actor_label), ae.action,
+		       ae.resource_type, ae.resource_id, ae.facility_id,
+		       COALESCE(f.name, ae.facility_label),
 		       ae.request_id, ae.metadata, ae.event_hash
 		  FROM audit_events ae
 		  LEFT JOIN app_users u ON u.id = ae.actor_user_id
@@ -225,7 +236,8 @@ func (h *AuditHandler) ListAuditEvents(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var row AuditEventRow
 		var meta []byte
-		if err := rows.Scan(&row.ID, &row.OccurredAt, &row.ActorType, &row.ActorEmail,
+		if err := rows.Scan(&row.ID, &row.Seq, &row.HashVersion, &row.PreviousHash,
+			&row.OccurredAt, &row.ActorType, &row.ActorEmail,
 			&row.Action, &row.ResourceType, &row.ResourceID, &row.FacilityID,
 			&row.FacilityName, &row.RequestID, &meta, &row.EventHash); err != nil {
 			writeError(w, http.StatusInternalServerError, "Gagal mengambil log audit.")

@@ -96,9 +96,11 @@ func deleteGuardAuditRows(t *testing.T, pool *pgxpool.Pool, facilityID string) [
 
 // TestFacilityDeleteGuard_AuditOnlyDeletes is the FTB case from production:
 // a facility whose only related rows are its own audit trail deletes with
-// 200. The audit rows survive the delete with facility_id SET NULL, their
-// event_hash values byte-identical, and the previous_hash chain still
-// linked — the delete destroys no history.
+// 200. Since chain v2 (migration 0022) the audit rows survive the delete
+// completely unmutated — facility_id and the facility_label snapshot stay
+// exactly as written (the old ON DELETE SET NULL rewrote history), their
+// event_hash values byte-identical, the previous_hash chain still linked,
+// and the whole chain verifies — the delete destroys no history.
 func TestFacilityDeleteGuard_AuditOnlyDeletes(t *testing.T) {
 	pool, cleanup := newScopeTestPool(t)
 	defer cleanup()
@@ -136,7 +138,8 @@ func TestFacilityDeleteGuard_AuditOnlyDeletes(t *testing.T) {
 		t.Fatal("delete returned 200 but the row is still there")
 	}
 
-	// The audit rows are still there, detached (SET NULL), unrewritten.
+	// The audit rows are still there, unmutated: facility_id intact (no
+	// FK left to SET NULL it) and the name snapshot preserved.
 	var remaining int
 	if err := pool.QueryRow(ctx,
 		`SELECT COUNT(*) FROM audit_events WHERE event_hash = ANY($1)`,
@@ -148,17 +151,21 @@ func TestFacilityDeleteGuard_AuditOnlyDeletes(t *testing.T) {
 	}
 	var stillLinked int
 	if err := pool.QueryRow(ctx,
-		`SELECT COUNT(*) FROM audit_events WHERE facility_id IS NULL AND event_hash = $1 AND previous_hash = $2`,
-		before[1][0], before[0][0]).Scan(&stillLinked); err != nil {
+		`SELECT COUNT(*) FROM audit_events WHERE facility_id = $3 AND facility_label IS NOT NULL AND event_hash = $1 AND previous_hash = $2`,
+		before[1][0], before[0][0], facilityID).Scan(&stillLinked); err != nil {
 		t.Fatalf("check surviving chain link: %v", err)
 	}
 	if stillLinked != 1 {
-		t.Fatal("audit hash chain broke across the delete: row2 no longer links to row1")
+		t.Fatal("audit hash chain broke across the delete: row2 no longer links to row1, or facility_id/label was mutated")
+	}
+	if rep, err := audit.VerifyChain(ctx, pool); err != nil || !rep.OK {
+		t.Fatalf("chain does not verify after facility delete: rep=%+v err=%v", rep, err)
 	}
 
-	// The delete's own audit record survives too: it is written with a
-	// NULL facility_id (the facility row is already gone, so referencing
-	// it would fail the FK and drop the record silently).
+	// The delete's own audit record survives too: the handler writes it
+	// with a NULL facility_id and the id in the detail (unchanged
+	// behaviour; chain v2 dropped the FK, so this is now a choice, not
+	// a constraint).
 	var okLogged int
 	if err := pool.QueryRow(ctx,
 		`SELECT COUNT(*) FROM audit_events WHERE action = 'facility.deleted'
