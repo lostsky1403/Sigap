@@ -130,6 +130,20 @@ const manifest = [
 		}
 	},
 	{
+		// Offboarding: disable/enable proxies mirror the roles proxy —
+		// PATCH only, guards owned by the backend (409 verbatim).
+		route: 'admin/users/[id]/disable/+server.ts',
+		methods: {
+			PATCH: ["`/api/v1/admin/users/${encodeURIComponent(event.params.id ?? '')}/disable`"]
+		}
+	},
+	{
+		route: 'admin/users/[id]/enable/+server.ts',
+		methods: {
+			PATCH: ["`/api/v1/admin/users/${encodeURIComponent(event.params.id ?? '')}/enable`"]
+		}
+	},
+	{
 		route: 'admin/queues/+server.ts',
 		methods: { GET: ['`/api/v1/admin/queues${query}`'] }
 	},
@@ -238,7 +252,7 @@ const manifest = [
 assert.deepEqual(
 	discoveredRoutes,
 	manifest.map(({ route }) => route).sort(),
-	'Proxy manifest must cover exactly the 42 API proxy files'
+	'Proxy manifest must cover exactly the 44 API proxy files'
 );
 
 const methodBlock = (source, method) => {

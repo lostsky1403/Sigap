@@ -134,6 +134,8 @@ var auditActionLabels = map[string]string{
 	"organization.list":          "Daftar organisasi dilihat",
 	"user.list":                  "Daftar pengguna dilihat",
 	"user.get":                   "Detail pengguna dilihat",
+	"user.disabled":              "Pengguna dinonaktifkan",
+	"user.enabled":               "Pengguna diaktifkan kembali",
 	"user.role.granted":          "Peran diberikan",
 	"user.role.revoked":          "Peran dicabut",
 	"user.roles.update":          "Peran pengguna diubah",

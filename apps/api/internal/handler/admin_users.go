@@ -38,8 +38,17 @@ import (
 //
 // Out of scope by design (see the PR body): creating user accounts (users
 // are born from Better Auth sign-up; the provisioning hook keys by subject
-// and deliberately does not link by email), creating new roles (only
-// assignment among roles already in the DB), and disabling/enabling users.
+// and deliberately does not link by email) and creating new roles (only
+// assignment among roles already in the DB).
+//
+// Disable/enable (offboarding petugas) lives at the bottom of this file.
+// The enforcement points predate it: app_users.status is the single
+// identity-status source — the Better Auth session-creation gate refuses
+// a new login for a non-active row, and the RBAC resolver filters
+// status = 'active' on every API request, so an already-issued JWT
+// resolves to zero permissions (and no AppUserID) the moment the row
+// flips. Permissions never come from token claims, so there is no
+// token-side cache to wait out; the flip IS the revocation.
 
 // --- Response types ---
 
@@ -53,6 +62,9 @@ type adminUserResponse struct {
 	Status      string     `json:"status"`
 	Roles       []string   `json:"roles"`
 	CreatedAt   *time.Time `json:"created_at,omitempty"`
+	// DisabledAt is when the account was disabled (migration 0021);
+	// absent while the account is active.
+	DisabledAt *time.Time `json:"disabled_at,omitempty"`
 }
 
 // adminRoleResponse is one role the editor may assign. It is the roles
@@ -151,6 +163,19 @@ func (h *AdminHandler) logUserAccess(r *http.Request, actor identity.Actor, acti
 	})
 }
 
+// logUserStatusAccess records a disable/enable audit event. The action
+// strings are literals here (not a variable threaded from the caller)
+// so the audit-action-labels pin can see both emissions statically —
+// a variable action is exactly how a new audit action ships without a
+// dropdown option or a server label.
+func (h *AdminHandler) logUserStatusAccess(r *http.Request, actor identity.Actor, disable bool, status, detail, userID string) {
+	if disable {
+		h.logUserAccess(r, actor, "user.disabled", status, detail, userID)
+		return
+	}
+	h.logUserAccess(r, actor, "user.enabled", status, detail, userID)
+}
+
 // globalRolesQuery is the single definition of "a user's global roles":
 // assignments with no facility and no organization scope, active and not
 // soft-deleted. Anything scoped is a different axis and is never listed,
@@ -170,7 +195,7 @@ const globalRolesQuery = `
 // aggregated global role names. The roles expression is COALESCE'd to an
 // empty array so a user with no roles serialises as [] rather than null.
 const adminUserSelect = `
-	SELECT u.id, u.email, u.display_name, u.status, u.created_at,
+	SELECT u.id, u.email, u.display_name, u.status, u.created_at, u.disabled_at,
 	       COALESCE(array_agg(r.name ORDER BY r.name) FILTER (WHERE r.name IS NOT NULL), '{}')
 	FROM app_users u
 	LEFT JOIN user_roles ur
@@ -184,7 +209,7 @@ const adminUserSelect = `
 func scanAdminUserRow(row pgx.Row) (adminUserResponse, error) {
 	var u adminUserResponse
 	var roles []string
-	if err := row.Scan(&u.ID, &u.Email, &u.DisplayName, &u.Status, &u.CreatedAt, &roles); err != nil {
+	if err := row.Scan(&u.ID, &u.Email, &u.DisplayName, &u.Status, &u.CreatedAt, &u.DisabledAt, &roles); err != nil {
 		return u, err
 	}
 	if roles == nil {
@@ -447,8 +472,8 @@ func (h *AdminHandler) UpdateUserRoles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Disabled users keep their roles as they were: role changes on an
-	// account that cannot sign in would be invisible either way, and
-	// enable/disable is a separate follow-up (out of scope for v1).
+	// account that cannot sign in would be invisible either way, so
+	// re-enable first (DisableUser/EnableUser below), then edit roles.
 	if status == "disabled" {
 		fail(http.StatusConflict, "Pengguna dinonaktifkan; peran tidak dapat diubah.", "denied", "disabled user")
 		return
@@ -644,6 +669,206 @@ func (h *AdminHandler) UpdateUserRoles(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Gagal mengambil data pengguna.")
 		h.logUserAccess(r, actor, "user.roles.update", "error", err.Error(), id)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": u})
+}
+
+// DisableUser handles PATCH /api/v1/admin/users/{id}/disable and
+// EnableUser its reverse, PATCH /api/v1/admin/users/{id}/enable.
+//
+// Offboarding petugas: a staff member who leaves must lose access
+// without their history (audit rows, appointments, role assignments)
+// being touched, and without manual SQL — until now status could only
+// be flipped in the database by hand. The flip is the whole mechanism,
+// because both enforcement points already read app_users.status:
+//   - a NEW login is refused by the Better Auth session-creation gate
+//     (identity-status.ts: no session row, no JWT, generic credential
+//     error — the refusal does not reveal the account is disabled);
+//   - an ALREADY-ISSUED JWT keeps verifying as a signature, but the
+//     RBAC resolver re-resolves permissions from the DB on every
+//     request and filters status = 'active', so it resolves to zero
+//     permissions and an empty AppUserID immediately. There is no
+//     permission cache and no claim-carried grant to wait out.
+//
+// The one residue is the Better Auth session cookie itself: it stays
+// presentable until it expires, so the web shell may still render —
+// but every API call behind it is denied as above, and no new session
+// can be minted. Deleting auth-schema session rows from the Go API
+// would couple it to Better Auth's private schema (which Go-only
+// deployments do not have); the API-side denial is the enforcement,
+// the cookie is only a shell.
+//
+// Guards, decided inside one transaction so a denied request changes
+// nothing:
+//   - disabling your own account -> 409 (an admin who could do this
+//     could lock themselves out mid-offboarding; another admin does it);
+//   - disabling the last ACTIVE global super_admin -> 409, mirroring
+//     the last-super_admin role-revoke guard. A disabled holder does
+//     not count: they cannot sign in, so they are no safety margin.
+//     Enable has no guards — it only ever restores access.
+//   - missing or soft-deleted target -> 404 (existence is not leaked).
+//
+// Idempotent: disabling an already-disabled user (or enabling an
+// already-active one) answers 200 with the state as it stands and
+// writes NO audit transition row — the trail records flips, not
+// repeats. Denials and errors are audited like everywhere else here.
+// Roles are preserved across a disable, so enable restores exactly the
+// access the account had; role changes while disabled stay refused by
+// UpdateUserRoles.
+func (h *AdminHandler) DisableUser(w http.ResponseWriter, r *http.Request) {
+	h.setUserDisabled(w, r, true)
+}
+
+// EnableUser handles PATCH /api/v1/admin/users/{id}/enable. See
+// DisableUser for the mechanism and guards.
+func (h *AdminHandler) EnableUser(w http.ResponseWriter, r *http.Request) {
+	h.setUserDisabled(w, r, false)
+}
+
+func (h *AdminHandler) setUserDisabled(w http.ResponseWriter, r *http.Request, disable bool) {
+	actor := identity.ActorFromContext(r.Context())
+	verb := "mengaktifkan kembali"
+	if disable {
+		verb = "menonaktifkan"
+	}
+	id := extractUserID(r.URL.Path)
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "ID pengguna tidak valid.")
+		h.logUserStatusAccess(r, actor, disable, "error", "missing id", "")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	if !actor.IsDev && !actor.HasPermission("user.manage") {
+		writeError(w, http.StatusForbidden, "Akses ditolak: Anda tidak memiliki izin untuk tindakan ini.")
+		h.logUserStatusAccess(r, actor, disable, "denied", "missing user.manage", id)
+		return
+	}
+
+	tx, err := h.pool.Begin(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Gagal "+verb+" pengguna.")
+		h.logUserStatusAccess(r, actor, disable, "error", err.Error(), id)
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// fail rolls back BEFORE responding/logging, for the same audit
+	// deadlock reason documented in UpdateUserRoles (actor == target
+	// is exactly the self-disable case).
+	fail := func(code int, msg, logStatus, detail string) {
+		_ = tx.Rollback(ctx)
+		writeError(w, code, msg)
+		h.logUserStatusAccess(r, actor, disable, logStatus, detail, id)
+	}
+
+	var status string
+	var deletedAt *time.Time
+	if err := tx.QueryRow(ctx,
+		`SELECT status, deleted_at FROM app_users WHERE id = $1 FOR UPDATE`, id,
+	).Scan(&status, &deletedAt); err != nil {
+		if err == pgx.ErrNoRows {
+			fail(http.StatusNotFound, "Pengguna tidak ditemukan.", "not_found", id)
+			return
+		}
+		fail(http.StatusInternalServerError, "Gagal "+verb+" pengguna.", "error", err.Error())
+		return
+	}
+	if deletedAt != nil {
+		fail(http.StatusNotFound, "Pengguna tidak ditemukan.", "not_found", "deleted user")
+		return
+	}
+
+	// Already in the desired state: idempotent 200, no audit transition.
+	if (disable && status == "disabled") || (!disable && status == "active") {
+		_ = tx.Rollback(ctx)
+		h.writeAdminUser(w, r, actor, disable, id)
+		return
+	}
+
+	if disable {
+		if actor.AppUserID != "" && actor.AppUserID == id {
+			fail(http.StatusConflict, "Anda tidak dapat menonaktifkan akun Anda sendiri. Minta admin lain melakukannya.", "denied", "self disable")
+			return
+		}
+		// Last active global super_admin: only dangerous when the target
+		// holds the role globally now. Holders are counted among ACTIVE,
+		// non-deleted users — a disabled super_admin cannot sign in and
+		// is no safety margin.
+		var holdsSuper bool
+		if err := tx.QueryRow(ctx,
+			`SELECT EXISTS (
+			   SELECT 1 FROM user_roles ur
+			   JOIN roles r ON r.id = ur.role_id
+			   WHERE ur.user_id = $1 AND r.name = 'super_admin'
+			     AND ur.facility_id IS NULL AND ur.organization_id IS NULL
+			     AND ur.status = 'active' AND ur.deleted_at IS NULL)`, id,
+		).Scan(&holdsSuper); err != nil {
+			fail(http.StatusInternalServerError, "Gagal "+verb+" pengguna.", "error", err.Error())
+			return
+		}
+		if holdsSuper {
+			var holders int
+			if err := tx.QueryRow(ctx,
+				`SELECT count(DISTINCT ur.user_id)
+				 FROM user_roles ur
+				 JOIN roles r ON r.id = ur.role_id
+				 JOIN app_users u ON u.id = ur.user_id
+				 WHERE r.name = 'super_admin'
+				   AND ur.facility_id IS NULL
+				   AND ur.organization_id IS NULL
+				   AND ur.status = 'active'
+				   AND ur.deleted_at IS NULL
+				   AND u.status = 'active'
+				   AND u.deleted_at IS NULL`,
+			).Scan(&holders); err != nil {
+				fail(http.StatusInternalServerError, "Gagal "+verb+" pengguna.", "error", err.Error())
+				return
+			}
+			if holders <= 1 {
+				fail(http.StatusConflict, "Tidak dapat menonaktifkan super_admin aktif terakhir. Berikan peran super_admin ke pengguna aktif lain dulu.", "denied", "last super_admin disable")
+				return
+			}
+		}
+	}
+
+	if disable {
+		_, err = tx.Exec(ctx,
+			`UPDATE app_users SET status = 'disabled', disabled_at = NOW(), updated_at = NOW() WHERE id = $1`, id)
+	} else {
+		_, err = tx.Exec(ctx,
+			`UPDATE app_users SET status = 'active', disabled_at = NULL, updated_at = NOW() WHERE id = $1`, id)
+	}
+	if err != nil {
+		fail(http.StatusInternalServerError, "Gagal "+verb+" pengguna.", "error", err.Error())
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		fail(http.StatusInternalServerError, "Gagal "+verb+" pengguna.", "error", err.Error())
+		return
+	}
+
+	h.logUserStatusAccess(r, actor, disable, "ok", id, id)
+	h.writeAdminUser(w, r, actor, disable, id)
+}
+
+// writeAdminUser re-reads one user for a mutation response, the same
+// shape GetUser returns. disable names the audit event for the error
+// path only; the success path is logged by the caller (a transition
+// row, or nothing for an idempotent repeat).
+func (h *AdminHandler) writeAdminUser(w http.ResponseWriter, r *http.Request, actor identity.Actor, disable bool, id string) {
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	u, err := scanAdminUserRow(h.pool.QueryRow(ctx,
+		adminUserSelect+`
+		 WHERE u.id = $1 AND u.deleted_at IS NULL
+		 GROUP BY u.id, u.email, u.display_name, u.status, u.created_at`, id))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Gagal mengambil data pengguna.")
+		h.logUserStatusAccess(r, actor, disable, "error", err.Error(), id)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "data": u})
@@ -845,6 +1070,14 @@ func (h *AdminHandler) UsersRouter(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPatch:
 		if strings.HasSuffix(r.URL.Path, "/roles") {
 			h.UpdateUserRoles(w, r)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/disable") {
+			h.DisableUser(w, r)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/enable") {
+			h.EnableUser(w, r)
 			return
 		}
 		writeError(w, http.StatusMethodNotAllowed, "Metode tidak diizinkan.")

@@ -103,6 +103,8 @@
 		{ value: 'user.roles.update', label: 'Peran pengguna diubah' },
 		{ value: 'user.get', label: 'Detail pengguna dilihat' },
 		{ value: 'user.list', label: 'Daftar pengguna dilihat' },
+		{ value: 'user.disabled', label: 'Pengguna dinonaktifkan' },
+		{ value: 'user.enabled', label: 'Pengguna diaktifkan kembali' },
 		{ value: 'role.list', label: 'Daftar peran dilihat' },
 		{ value: 'queue.generate', label: 'Nomor antrean dibuat' },
 		{ value: 'queue.status_updated', label: 'Status antrean diubah' },

@@ -9,6 +9,8 @@
 	import AdminConfirmDialog from '$lib/admin/AdminConfirmDialog.svelte';
 	import AdminMutationFeedback from '$lib/admin/AdminMutationFeedback.svelte';
 	import {
+		disableUser,
+		enableUser,
 		listRoles,
 		listUsers,
 		updateUserRoles,
@@ -34,8 +36,13 @@
 	 * Users are NOT created here: an account is born from Better Auth
 	 * sign-up, and the provisioning hook keys by subject rather than email,
 	 * so there is deliberately no "create user" control on this page.
-	 * Disabling/enabling users is a separate follow-up and is not offered
-	 * here either.
+	 *
+	 * Disable/enable is the offboarding flip: a disabled account cannot
+	 * sign in again and the API stops honouring its existing token
+	 * immediately, while roles and history stay intact for a later
+	 * re-enable. The server refuses disabling your own account and the
+	 * last active super_admin; those refusals render verbatim in the
+	 * confirmation dialog.
 	 */
 	const PAGE_SIZE = 100;
 
@@ -175,6 +182,65 @@
 	function userStateLabel(user: AdminUser): string {
 		return user.status === 'active' ? 'Aktif' : 'Nonaktif';
 	}
+
+	/** The user whose status flip is being confirmed, or null. */
+	let statusTarget: AdminUser | null = null;
+	let statusBusy = false;
+	let statusError = '';
+
+	function requestStatusFlip(user: AdminUser) {
+		statusError = '';
+		statusTarget = user;
+	}
+
+	function dismissStatusFlip() {
+		statusTarget = null;
+		statusError = '';
+	}
+
+	/**
+	 * The consequence in plain words, stated before the flip: what stops
+	 * working, what is kept, and that it can be undone from this table.
+	 */
+	$: statusDescription = statusTarget
+		? statusTarget.status === 'active'
+			? `${displayName(statusTarget)} tidak akan bisa masuk lagi, dan aksesnya berhenti sekarang juga. Data dan perannya tetap tersimpan, jadi akun ini bisa diaktifkan kembali kapan saja dari tabel ini.`
+			: `${displayName(statusTarget)} akan bisa masuk lagi dengan peran yang sama seperti sebelumnya.`
+		: '';
+
+	async function confirmStatusFlip() {
+		const target = statusTarget;
+		if (!target) return;
+		const disabling = target.status === 'active';
+		statusBusy = true;
+		statusError = '';
+
+		const outcome = await runAdminMutation(
+			() => (disabling ? disableUser(target.id) : enableUser(target.id)),
+			{
+				subject: displayName(target),
+				fromLabel: disabling ? 'aktif' : 'nonaktif',
+				toLabel: disabling ? 'nonaktif' : 'aktif',
+				noun: 'Pengguna',
+				reload: reloadUsers
+			},
+			hasSession
+		);
+
+		statusBusy = false;
+
+		if (outcome.ok) {
+			statusTarget = null;
+			return;
+		}
+
+		// Keep the dialog open with the server's refusal verbatim: a 409
+		// here names the guard (own account, last super_admin), and the
+		// operator needs that sentence, not a disappearing toast.
+		if (outcome.failure) {
+			statusError = outcome.failure.message;
+		}
+	}
 </script>
 
 <div class="sigap-admin-page">
@@ -231,13 +297,26 @@
 							type="button"
 							class="sigap-user-row__edit"
 							style:border-radius={RADIUS.control}
-							disabled={roles.length === 0}
-							title={roles.length === 0
-								? 'Daftar peran gagal dimuat; peran tidak dapat diubah.'
-								: undefined}
+							disabled={roles.length === 0 || user.status !== 'active'}
+							title={user.status !== 'active'
+								? 'Akun nonaktif; aktifkan kembali dulu untuk mengubah peran.'
+								: roles.length === 0
+									? 'Daftar peran gagal dimuat; peran tidak dapat diubah.'
+									: undefined}
 							on:click={() => openEditor(user)}
 						>
 							Ubah peran
+						</button>
+						<button
+							type="button"
+							class="sigap-user-row__edit"
+							style:border-radius={RADIUS.control}
+							aria-label={user.status === 'active'
+								? `Nonaktifkan ${displayName(user)}`
+								: `Aktifkan kembali ${displayName(user)}`}
+							on:click={() => requestStatusFlip(user)}
+						>
+							{user.status === 'active' ? 'Nonaktifkan' : 'Aktifkan kembali'}
 						</button>
 					</td>
 				</tr>
@@ -295,6 +374,28 @@
 			onSubmit={handleSubmit}
 			onCancel={closeEditor}
 		/>
+	</AdminConfirmDialog>
+{/if}
+
+<!-- Disable/enable confirmation. Same accessible native Dialog as the
+     role editor: focus is contained, Escape cancels, and the safe
+     action (Batal) comes first in the footer. -->
+{#if statusTarget}
+	<AdminConfirmDialog
+		open={true}
+		title={statusTarget.status === 'active'
+			? 'Nonaktifkan pengguna ini?'
+			: 'Aktifkan kembali pengguna ini?'}
+		description={statusDescription}
+		confirmLabel={statusTarget.status === 'active' ? 'Ya, nonaktifkan' : 'Ya, aktifkan kembali'}
+		confirmVariant={statusTarget.status === 'active' ? 'danger' : 'primary'}
+		busy={statusBusy}
+		onCancel={dismissStatusFlip}
+		onConfirm={() => void confirmStatusFlip()}
+	>
+		{#if statusError}
+			<p class="sigap-admin-inline-error" role="alert">{statusError}</p>
+		{/if}
 	</AdminConfirmDialog>
 {/if}
 

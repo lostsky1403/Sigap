@@ -270,6 +270,8 @@ export interface AdminUser {
 	status: 'active' | 'disabled';
 	roles: string[];
 	created_at?: string;
+	/** When the account was disabled; absent while active. */
+	disabled_at?: string;
 }
 
 export interface ListUsersOptions {
@@ -325,6 +327,40 @@ export function updateUserRoles(
 	return apiFetch<AdminUser>(`/api/v1/admin/users/${encodeURIComponent(id)}/roles`, {
 		method: 'PATCH',
 		body: { roles },
+		signal
+	});
+}
+
+/**
+ * Disables a user account (`PATCH /api/v1/admin/users/{id}/disable`):
+ * the offboarding flip. A disabled account cannot sign in again, and
+ * the API resolves an already-issued token to zero permissions, so
+ * access ends immediately; roles and history are preserved. The server
+ * refuses (409) disabling your own account and disabling the last
+ * active super_admin. Idempotent: disabling an already-disabled user
+ * answers 200 with the state as it stands.
+ */
+export function disableUser(
+	id: string,
+	signal?: AbortSignal
+): Promise<ApiResult<AdminUser>> {
+	return apiFetch<AdminUser>(`/api/v1/admin/users/${encodeURIComponent(id)}/disable`, {
+		method: 'PATCH',
+		signal
+	});
+}
+
+/**
+ * Re-enables a disabled user account (`PATCH
+ * /api/v1/admin/users/{id}/enable`), restoring exactly the access the
+ * account had — roles were preserved across the disable. Idempotent.
+ */
+export function enableUser(
+	id: string,
+	signal?: AbortSignal
+): Promise<ApiResult<AdminUser>> {
+	return apiFetch<AdminUser>(`/api/v1/admin/users/${encodeURIComponent(id)}/enable`, {
+		method: 'PATCH',
 		signal
 	});
 }
