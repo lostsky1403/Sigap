@@ -96,7 +96,7 @@ export async function proxyUpstream(
 			);
 		}
 		return json(
-			{ success: false, error: 'Tidak dapat terhubung ke server.' },
+			{ success: false, error: 'Tidak dapat terhubung ke server. Periksa koneksi Anda, lalu coba lagi.' },
 			{ status: 502 }
 		);
 	} finally {

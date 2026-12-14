@@ -62,7 +62,7 @@ func (h *PatientHandler) ListMyAppointments(w http.ResponseWriter, r *http.Reque
 	}
 
 	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		writeError(w, http.StatusInternalServerError, "Layanan sedang bermasalah. Coba lagi nanti.")
 		return
 	}
 
@@ -227,7 +227,7 @@ func (h *PatientHandler) ClaimAppointment(w http.ResponseWriter, r *http.Request
 	}
 
 	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		writeError(w, http.StatusInternalServerError, "Layanan sedang bermasalah. Coba lagi nanti.")
 		return
 	}
 
@@ -379,7 +379,7 @@ func (h *PatientHandler) WithdrawConsent(w http.ResponseWriter, r *http.Request)
 	}
 
 	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		writeError(w, http.StatusInternalServerError, "Layanan sedang bermasalah. Coba lagi nanti.")
 		return
 	}
 

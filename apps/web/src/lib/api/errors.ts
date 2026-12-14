@@ -100,7 +100,7 @@ export function describe(error: ApiError, hasSession: boolean): string {
 	if (error.message) return error.message;
 	switch (error.kind) {
 		case 'bad_request':
-			return 'Permintaan tidak valid.';
+			return 'Data yang dikirim tidak valid. Periksa kembali isian Anda.';
 		case 'conflict':
 			return 'Data sudah berubah. Muat ulang halaman.';
 		case 'rate_limited':
@@ -110,7 +110,7 @@ export function describe(error: ApiError, hasSession: boolean): string {
 		case 'network':
 			return 'Tidak dapat terhubung ke server. Periksa koneksi Anda.';
 		case 'timeout':
-			return 'Permintaan ke server habis waktu. Coba lagi.';
+			return 'Server lama merespons. Coba lagi.';
 		default:
 			return 'Terjadi kesalahan. Coba lagi.';
 	}

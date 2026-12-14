@@ -226,18 +226,18 @@ describe('required selections and a valid whole form', () => {
 			'Pilih unit layanan.'
 		);
 		expect(validateScheduleForm(validForm({ schedule_date: '' })).schedule_date).toBe(
-			'Tanggal jadwal wajib diisi (YYYY-MM-DD).'
+			'Tanggal jadwal wajib diisi.'
 		);
 	});
 
 	it('rejects a date Go time.Parse would refuse', () => {
 		expect(validateScheduleForm(validForm({ schedule_date: '30-09-2026' })).schedule_date).toBe(
-			'Format tanggal jadwal tidak valid (YYYY-MM-DD).'
+			'Format tanggal jadwal tidak valid. Gunakan format tahun-bulan-tanggal, contoh 2026-12-14.'
 		);
 		// Round-trips through Date, so an impossible day is caught without a
 		// hand-rolled leap-year table.
 		expect(validateScheduleForm(validForm({ schedule_date: '2026-02-30' })).schedule_date).toBe(
-			'Format tanggal jadwal tidak valid (YYYY-MM-DD).'
+			'Format tanggal jadwal tidak valid. Gunakan format tahun-bulan-tanggal, contoh 2026-12-14.'
 		);
 	});
 
@@ -299,7 +299,7 @@ describe('the bounds match the Go authority', () => {
 			'Durasi slot harus antara 5–180 menit.',
 			'Kapasitas per slot maksimal 100.',
 			'Jam selesai harus setelah jam mulai.',
-			'Tanggal jadwal wajib diisi (YYYY-MM-DD).',
+			'Tanggal jadwal wajib diisi.',
 			'Format jam tidak valid (pilih HH:MM atau HH:MM:SS).'
 		]) {
 			expect(go).toContain(sentence);

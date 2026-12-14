@@ -32,7 +32,7 @@ func RequestIDMiddleware(next http.Handler) http.Handler {
 			slog.Error("request id: CSPRNG failure", "err", err)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"success":false,"error":"internal error"}`))
+			_, _ = w.Write([]byte(`{"success":false,"error":"Layanan sedang bermasalah. Coba lagi nanti."}`))
 			return
 		}
 

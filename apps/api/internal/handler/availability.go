@@ -208,7 +208,7 @@ func (h *CatalogHandler) ListPublicSchedules(w http.ResponseWriter, r *http.Requ
 	// day on both surfaces.
 	dayStart, dayEnd, err := resolveServiceDay(r.URL.Query().Get("date"))
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "Format tanggal tidak valid. Gunakan YYYY-MM-DD.")
+		writeError(w, http.StatusBadRequest, "Format tanggal tidak valid. Gunakan format tahun-bulan-tanggal, contoh 2026-12-14.")
 		return
 	}
 	if dayStart.Before(serviceDayStart(time.Now())) {

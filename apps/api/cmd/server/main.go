@@ -626,14 +626,14 @@ func facilitiesNearbyHandler(db *pgxpool.Pool) http.HandlerFunc {
 		if errLat != nil || errLon != nil || lat == 0 || lon == 0 {
 			writeJSON(w, http.StatusBadRequest, map[string]any{
 				"success": false,
-				"error":   "lat and lon query parameters are required and must be valid coordinates",
+				"error":   "Parameter lat dan lon wajib diisi dengan koordinat yang valid.",
 			})
 			return
 		}
 		if db == nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 				"success": false,
-				"error":   "facility data is unavailable",
+				"error":   "Data fasilitas sedang tidak tersedia. Coba lagi nanti.",
 			})
 			return
 		}
@@ -659,7 +659,7 @@ func facilitiesNearbyHandler(db *pgxpool.Pool) http.HandlerFunc {
 			slog.Error("facilities/nearby query failed", "error", err)
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 				"success": false,
-				"error":   "facility data is unavailable",
+				"error":   "Data fasilitas sedang tidak tersedia. Coba lagi nanti.",
 			})
 			return
 		}
@@ -685,7 +685,7 @@ func facilitiesNearbyHandler(db *pgxpool.Pool) http.HandlerFunc {
 				slog.Error("facilities/nearby row scan failed", "error", err)
 				writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 					"success": false,
-					"error":   "facility data is unavailable",
+					"error":   "Data fasilitas sedang tidak tersedia. Coba lagi nanti.",
 				})
 				return
 			}
@@ -700,7 +700,7 @@ func facilitiesNearbyHandler(db *pgxpool.Pool) http.HandlerFunc {
 			slog.Error("facilities/nearby rows failed", "error", err)
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 				"success": false,
-				"error":   "facility data is unavailable",
+				"error":   "Data fasilitas sedang tidak tersedia. Coba lagi nanti.",
 			})
 			return
 		}

@@ -67,7 +67,7 @@ func TestAdminUsersRouting_RealMux(t *testing.T) {
 			path:        "/api/v1/admin/organizations",
 			body:        `{"name":"Org Uji","region":"Jawa Barat"}`,
 			wantStatus:  http.StatusForbidden,
-			wantErrText: "organization.manage",
+			wantErrText: "Anda tidak memiliki izin",
 		},
 		{
 			name:        "PATCH organization with no fields is a 400, not the overview",
@@ -75,7 +75,7 @@ func TestAdminUsersRouting_RealMux(t *testing.T) {
 			path:        "/api/v1/admin/organizations/" + validUUID,
 			body:        `{}`,
 			wantStatus:  http.StatusBadRequest,
-			wantErrText: "Tidak ada field yang diupdate.",
+			wantErrText: "Tidak ada data yang diubah.",
 		},
 		{
 			name:        "PATCH user roles with no roles field is a 400",

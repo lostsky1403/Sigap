@@ -1,4 +1,4 @@
-import type { Handle } from '@sveltejs/kit';
+import type { Handle, HandleServerError } from '@sveltejs/kit';
 import { building } from '$app/environment';
 import { auth, betterAuthConfigured, type AuthSession } from '$lib/server/auth.better';
 import { svelteKitHandler } from 'better-auth/svelte-kit';
@@ -80,4 +80,29 @@ export const handle: Handle = async ({ event, resolve }) => {
 	}
 
 	return response;
+};
+/**
+ * Plain-language error boundary (P-21/P-24).
+ *
+ * Whatever SvelteKit would otherwise hand the browser as `$page.error` —
+ * "Not Found", an upstream failure, an exception message with internals —
+ * is replaced here with a plain Indonesian sentence derived from the status
+ * alone. The root `+error.svelte` renders its own copy from the status and
+ * never shows this message, but the message is still serialized into the
+ * hydration payload, so leaving the raw one in place would ship internals
+ * to anyone who views source. The real error is logged server-side, where
+ * it belongs.
+ */
+export const handleError: HandleServerError = ({ error, status }) => {
+	if (status >= 500) {
+		console.error('[sigap] unhandled server error', error);
+	}
+	return {
+		message:
+			status === 404
+				? 'Halaman tidak ditemukan.'
+				: status >= 500
+					? 'Ada gangguan di layanan kami. Silakan coba lagi sebentar lagi.'
+					: 'Halaman tidak dapat dibuka.'
+	};
 };

@@ -353,7 +353,7 @@ describe('check-in 401 is a wrong code, never an auth state', () => {
 			false
 		);
 		const conflict = classifyCheckInFailure(
-			{ kind: 'conflict', status: 409, message: 'Janji temu tidak dapat check-in dengan status: queued' },
+			{ kind: 'conflict', status: 409, message: 'Janji temu tidak dapat check-in karena statusnya sudah antre.' },
 			false
 		);
 		const limited = classifyCheckInFailure(
@@ -364,7 +364,7 @@ describe('check-in 401 is a wrong code, never an auth state', () => {
 		// rate limit are three different problems with three different fixes.
 		expect(new Set([notFound.kind, conflict.kind, limited.kind]).size).toBe(3);
 		// Each keeps the server's own words.
-		expect(resolveFailureMessage(conflict)).toContain('queued');
+		expect(resolveFailureMessage(conflict)).toContain('statusnya sudah antre');
 		expect(resolveFailureMessage(limited)).toBe('Terlalu banyak percobaan. Coba lagi nanti.');
 	});
 });

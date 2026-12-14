@@ -399,7 +399,7 @@ func (h *AdminHandler) UpdateUserRoles(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	if !actor.IsDev && !actor.HasPermission("user.manage") {
-		writeError(w, http.StatusForbidden, "Akses ditolak: memerlukan izin user.manage.")
+		writeError(w, http.StatusForbidden, "Akses ditolak: Anda tidak memiliki izin untuk tindakan ini.")
 		h.logUserAccess(r, actor, "user.roles.update", "denied", "missing user.manage", id)
 		return
 	}
@@ -682,7 +682,7 @@ func (h *AdminHandler) CreateOrganization(w http.ResponseWriter, r *http.Request
 	defer cancel()
 
 	if !actor.IsDev && !actor.HasPermission("organization.manage") {
-		writeError(w, http.StatusForbidden, "Akses ditolak: memerlukan izin organization.manage.")
+		writeError(w, http.StatusForbidden, "Akses ditolak: Anda tidak memiliki izin untuk tindakan ini.")
 		h.logOrgAccess(r, actor, "organization.created", "denied", "missing organization.manage", "")
 		return
 	}
@@ -774,7 +774,7 @@ func (h *AdminHandler) UpdateOrganization(w http.ResponseWriter, r *http.Request
 		argIdx++
 	}
 	if len(setClauses) == 0 {
-		writeError(w, http.StatusBadRequest, "Tidak ada field yang diupdate.")
+		writeError(w, http.StatusBadRequest, "Tidak ada data yang diubah.")
 		h.logOrgAccess(r, actor, "organization.updated", "error", "no fields", id)
 		return
 	}
@@ -783,7 +783,7 @@ func (h *AdminHandler) UpdateOrganization(w http.ResponseWriter, r *http.Request
 	defer cancel()
 
 	if !actor.IsDev && !actor.HasPermission("organization.manage") {
-		writeError(w, http.StatusForbidden, "Akses ditolak: memerlukan izin organization.manage.")
+		writeError(w, http.StatusForbidden, "Akses ditolak: Anda tidak memiliki izin untuk tindakan ini.")
 		h.logOrgAccess(r, actor, "organization.updated", "denied", "missing organization.manage", id)
 		return
 	}
@@ -821,7 +821,7 @@ func (h *AdminHandler) UpdateOrganization(w http.ResponseWriter, r *http.Request
 			h.logOrgAccess(r, actor, "organization.updated", "error", "duplicate name", id)
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "Gagal mengupdate organisasi.")
+		writeError(w, http.StatusInternalServerError, "Gagal memperbarui organisasi.")
 		h.logOrgAccess(r, actor, "organization.updated", "error", err.Error(), id)
 		return
 	}
