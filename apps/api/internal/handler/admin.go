@@ -506,7 +506,7 @@ func (h *AdminHandler) UpdateFacility(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(setClauses) == 0 {
-		writeError(w, http.StatusBadRequest, "Tidak ada field yang diupdate.")
+		writeError(w, http.StatusBadRequest, "Tidak ada data yang diubah.")
 		h.logAccess(r, actor, "facility.updated", "error", "no fields", id)
 		return
 	}
@@ -551,7 +551,7 @@ func (h *AdminHandler) UpdateFacility(w http.ResponseWriter, r *http.Request) {
 
 	res, err := h.pool.Exec(ctx, query, args...)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Gagal mengupdate fasilitas.")
+		writeError(w, http.StatusInternalServerError, "Gagal memperbarui fasilitas.")
 		h.logAccess(r, actor, "facility.updated", "error", err.Error(), id)
 		return
 	}
@@ -1064,7 +1064,7 @@ func validateCreateFacility(req CreateFacilityRequest) error {
 		return fmt.Errorf("Nama fasilitas wajib diisi.")
 	}
 	if !validFacilityTypes[req.Type] {
-		return fmt.Errorf("Tipe fasilitas tidak valid (pilih: rumah_sakit, puskesmas).")
+		return fmt.Errorf("Tipe fasilitas tidak valid (pilih: Rumah Sakit atau Puskesmas).")
 	}
 	if req.Address == "" || req.Kecamatan == "" || req.KabupatenKota == "" || req.Provinsi == "" {
 		return fmt.Errorf("Alamat lengkap (jalan, kecamatan, kabupaten/kota, provinsi) wajib diisi.")
@@ -1098,7 +1098,7 @@ func validateUpdateFacility(req UpdateFacilityRequest) error {
 		return fmt.Errorf("Nama fasilitas tidak boleh kosong.")
 	}
 	if req.Type != nil && !validFacilityTypes[*req.Type] {
-		return fmt.Errorf("Tipe fasilitas tidak valid (pilih: rumah_sakit, puskesmas).")
+		return fmt.Errorf("Tipe fasilitas tidak valid (pilih: Rumah Sakit atau Puskesmas).")
 	}
 	if req.TotalBeds != nil && *req.TotalBeds < 0 {
 		return fmt.Errorf("Total tempat tidur tidak boleh negatif.")
@@ -1285,7 +1285,7 @@ func (h *AdminHandler) ListQueueTickets(w http.ResponseWriter, r *http.Request) 
 
 	dayStart, dayEnd, derr := resolveServiceDay(r.URL.Query().Get("date"))
 	if derr != nil {
-		writeError(w, http.StatusBadRequest, "Format tanggal tidak valid. Gunakan YYYY-MM-DD.")
+		writeError(w, http.StatusBadRequest, "Format tanggal tidak valid. Gunakan format tahun-bulan-tanggal, contoh 2026-12-14.")
 		h.logQueueAccess(r, actor, "queue.list", "validation_error", "invalid date", "")
 		return
 	}
@@ -1657,7 +1657,7 @@ type UpdateServiceUnitRequest struct {
 func (h *AdminHandler) ListServiceUnits(w http.ResponseWriter, r *http.Request) {
 	actor := identity.ActorFromContext(r.Context())
 	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		writeError(w, http.StatusInternalServerError, "Layanan sedang bermasalah. Coba lagi nanti.")
 		h.logServiceUnitAccess(r, actor, "service_unit.list", "error", "nil pool", "")
 		return
 	}
@@ -1724,7 +1724,7 @@ func (h *AdminHandler) ListServiceUnits(w http.ResponseWriter, r *http.Request) 
 func (h *AdminHandler) GetServiceUnit(w http.ResponseWriter, r *http.Request) {
 	actor := identity.ActorFromContext(r.Context())
 	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		writeError(w, http.StatusInternalServerError, "Layanan sedang bermasalah. Coba lagi nanti.")
 		h.logServiceUnitAccess(r, actor, "service_unit.get", "error", "nil pool", "")
 		return
 	}
@@ -1800,7 +1800,7 @@ func (h *AdminHandler) GetServiceUnit(w http.ResponseWriter, r *http.Request) {
 func (h *AdminHandler) CreateServiceUnit(w http.ResponseWriter, r *http.Request) {
 	actor := identity.ActorFromContext(r.Context())
 	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		writeError(w, http.StatusInternalServerError, "Layanan sedang bermasalah. Coba lagi nanti.")
 		h.logServiceUnitAccess(r, actor, "service_unit.created", "error", "nil pool", "")
 		return
 	}
@@ -1832,12 +1832,12 @@ func (h *AdminHandler) CreateServiceUnit(w http.ResponseWriter, r *http.Request)
 	}
 	facilityID, ferr := uuid.Parse(req.FacilityID)
 	if ferr != nil {
-		writeError(w, http.StatusBadRequest, "Facility ID tidak valid.")
+		writeError(w, http.StatusBadRequest, "ID fasilitas tidak valid.")
 		h.logServiceUnitAccess(r, actor, "service_unit.created", "error", "invalid facility_id", "")
 		return
 	}
 	if !auth.FacilityScopeResultAllows(scope, facilityID) {
-		writeError(w, http.StatusForbidden, "Akses ditolak: facility_id di luar lingkup yang diizinkan.")
+		writeError(w, http.StatusForbidden, "Akses ditolak: fasilitas ini di luar lingkup yang diizinkan.")
 		h.logServiceUnitAccess(r, actor, "service_unit.created", "forbidden", "facility_id outside scope", req.FacilityID)
 		return
 	}
@@ -1874,7 +1874,7 @@ func (h *AdminHandler) CreateServiceUnit(w http.ResponseWriter, r *http.Request)
 func (h *AdminHandler) UpdateServiceUnit(w http.ResponseWriter, r *http.Request) {
 	actor := identity.ActorFromContext(r.Context())
 	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		writeError(w, http.StatusInternalServerError, "Layanan sedang bermasalah. Coba lagi nanti.")
 		h.logServiceUnitAccess(r, actor, "service_unit.updated", "error", "nil pool", "")
 		return
 	}
@@ -1928,7 +1928,7 @@ func (h *AdminHandler) UpdateServiceUnit(w http.ResponseWriter, r *http.Request)
 	}
 
 	if len(setClauses) == 0 {
-		writeError(w, http.StatusBadRequest, "Tidak ada field yang diupdate.")
+		writeError(w, http.StatusBadRequest, "Tidak ada data yang diubah.")
 		h.logServiceUnitAccess(r, actor, "service_unit.updated", "error", "no fields", "")
 		return
 	}
@@ -1993,7 +1993,7 @@ func (h *AdminHandler) UpdateServiceUnit(w http.ResponseWriter, r *http.Request)
 	if req.FacilityID != nil {
 		facilityID, ferr := uuid.Parse(*req.FacilityID)
 		if ferr != nil {
-			writeError(w, http.StatusBadRequest, "Facility ID tidak valid.")
+			writeError(w, http.StatusBadRequest, "ID fasilitas tidak valid.")
 			h.logServiceUnitAccess(r, actor, "service_unit.updated", "error", "invalid facility_id", facilityIDString(storedFacilityID))
 			return
 		}
@@ -2018,7 +2018,7 @@ func (h *AdminHandler) UpdateServiceUnit(w http.ResponseWriter, r *http.Request)
 
 	res, err := h.pool.Exec(ctx, query, args...)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Gagal mengupdate unit layanan.")
+		writeError(w, http.StatusInternalServerError, "Gagal memperbarui unit layanan.")
 		h.logServiceUnitAccess(r, actor, "service_unit.updated", "error", err.Error(), facilityIDString(storedFacilityID))
 		return
 	}
@@ -2101,7 +2101,7 @@ func validateCreateServiceUnit(req CreateServiceUnitRequest) error {
 		return fmt.Errorf("Nama unit layanan wajib diisi (1–100 karakter).")
 	}
 	if _, err := uuid.Parse(req.FacilityID); err != nil {
-		return fmt.Errorf("Facility ID tidak valid.")
+		return fmt.Errorf("ID fasilitas tidak valid.")
 	}
 	if req.Code != "" && len(req.Code) > 20 {
 		return fmt.Errorf("Kode unit layanan maksimal 20 karakter.")
@@ -2118,7 +2118,7 @@ func validateUpdateServiceUnit(req UpdateServiceUnitRequest) error {
 	}
 	if req.FacilityID != nil {
 		if _, err := uuid.Parse(*req.FacilityID); err != nil {
-			return fmt.Errorf("Facility ID tidak valid.")
+			return fmt.Errorf("ID fasilitas tidak valid.")
 		}
 	}
 	if req.Code != nil && *req.Code != "" && len(*req.Code) > 20 {
@@ -2178,7 +2178,7 @@ type UpdateScheduleRequest struct {
 func (h *AdminHandler) ListSchedules(w http.ResponseWriter, r *http.Request) {
 	actor := identity.ActorFromContext(r.Context())
 	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		writeError(w, http.StatusInternalServerError, "Layanan sedang bermasalah. Coba lagi nanti.")
 		h.logScheduleAccess(r, actor, "schedule.list", "error", "nil pool", "")
 		return
 	}
@@ -2280,7 +2280,7 @@ func (h *AdminHandler) ListSchedules(w http.ResponseWriter, r *http.Request) {
 func (h *AdminHandler) GetSchedule(w http.ResponseWriter, r *http.Request) {
 	actor := identity.ActorFromContext(r.Context())
 	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		writeError(w, http.StatusInternalServerError, "Layanan sedang bermasalah. Coba lagi nanti.")
 		h.logScheduleAccess(r, actor, "schedule.get", "error", "nil pool", "")
 		return
 	}
@@ -2363,7 +2363,7 @@ func (h *AdminHandler) GetSchedule(w http.ResponseWriter, r *http.Request) {
 func (h *AdminHandler) CreateSchedule(w http.ResponseWriter, r *http.Request) {
 	actor := identity.ActorFromContext(r.Context())
 	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		writeError(w, http.StatusInternalServerError, "Layanan sedang bermasalah. Coba lagi nanti.")
 		h.logScheduleAccess(r, actor, "schedule.created", "error", "nil pool", "")
 		return
 	}
@@ -2395,12 +2395,12 @@ func (h *AdminHandler) CreateSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 	facilityID, ferr := uuid.Parse(req.FacilityID)
 	if ferr != nil {
-		writeError(w, http.StatusBadRequest, "Facility ID tidak valid.")
+		writeError(w, http.StatusBadRequest, "ID fasilitas tidak valid.")
 		h.logScheduleAccess(r, actor, "schedule.created", "error", "invalid facility_id", "")
 		return
 	}
 	if !auth.FacilityScopeResultAllows(scope, facilityID) {
-		writeError(w, http.StatusForbidden, "Akses ditolak: facility_id di luar lingkup yang diizinkan.")
+		writeError(w, http.StatusForbidden, "Akses ditolak: fasilitas ini di luar lingkup yang diizinkan.")
 		h.logScheduleAccess(r, actor, "schedule.created", "forbidden", "facility_id outside scope", req.FacilityID)
 		return
 	}
@@ -2461,7 +2461,7 @@ func (h *AdminHandler) CreateSchedule(w http.ResponseWriter, r *http.Request) {
 func (h *AdminHandler) UpdateSchedule(w http.ResponseWriter, r *http.Request) {
 	actor := identity.ActorFromContext(r.Context())
 	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		writeError(w, http.StatusInternalServerError, "Layanan sedang bermasalah. Coba lagi nanti.")
 		h.logScheduleAccess(r, actor, "schedule.updated", "error", "nil pool", "")
 		return
 	}
@@ -2539,7 +2539,7 @@ func (h *AdminHandler) UpdateSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(setClauses) == 0 {
-		writeError(w, http.StatusBadRequest, "Tidak ada field yang diupdate.")
+		writeError(w, http.StatusBadRequest, "Tidak ada data yang diubah.")
 		h.logScheduleAccess(r, actor, "schedule.updated", "error", "no fields", "")
 		return
 	}
@@ -2604,7 +2604,7 @@ func (h *AdminHandler) UpdateSchedule(w http.ResponseWriter, r *http.Request) {
 	if req.FacilityID != nil {
 		facilityID, ferr := uuid.Parse(*req.FacilityID)
 		if ferr != nil {
-			writeError(w, http.StatusBadRequest, "Facility ID tidak valid.")
+			writeError(w, http.StatusBadRequest, "ID fasilitas tidak valid.")
 			h.logScheduleAccess(r, actor, "schedule.updated", "error", "invalid facility_id", facilityIDString(storedFacilityID))
 			return
 		}
@@ -2656,7 +2656,7 @@ func (h *AdminHandler) UpdateSchedule(w http.ResponseWriter, r *http.Request) {
 				h.logScheduleAccess(r, actor, "schedule.updated", "validation_error", err.Error(), facilityIDString(&effectiveFacilityID))
 				return
 			}
-			writeError(w, http.StatusInternalServerError, "Gagal mengupdate jadwal.")
+			writeError(w, http.StatusInternalServerError, "Gagal memperbarui jadwal.")
 			h.logScheduleAccess(r, actor, "schedule.updated", "error", err.Error(), facilityIDString(&effectiveFacilityID))
 			return
 		}
@@ -2669,7 +2669,7 @@ func (h *AdminHandler) UpdateSchedule(w http.ResponseWriter, r *http.Request) {
 
 	res, err := h.pool.Exec(ctx, query, args...)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Gagal mengupdate jadwal.")
+		writeError(w, http.StatusInternalServerError, "Gagal memperbarui jadwal.")
 		h.logScheduleAccess(r, actor, "schedule.updated", "error", err.Error(), facilityIDString(storedFacilityID))
 		return
 	}
@@ -2765,21 +2765,21 @@ func (h *AdminHandler) logScheduleAccess(r *http.Request, actor identity.Actor, 
 
 func validateCreateSchedule(req CreateScheduleRequest) error {
 	if _, err := uuid.Parse(req.FacilityID); err != nil {
-		return fmt.Errorf("Facility ID tidak valid.")
+		return fmt.Errorf("ID fasilitas tidak valid.")
 	}
 	if req.PractitionerID != "" {
 		if _, err := uuid.Parse(req.PractitionerID); err != nil {
-			return fmt.Errorf("Practitioner ID tidak valid.")
+			return fmt.Errorf("ID praktisi tidak valid.")
 		}
 	}
 	if _, err := uuid.Parse(req.ServiceUnitID); err != nil {
-		return fmt.Errorf("Service Unit ID tidak valid.")
+		return fmt.Errorf("ID unit layanan tidak valid.")
 	}
 	if req.ScheduleDate == "" {
-		return fmt.Errorf("Tanggal jadwal wajib diisi (YYYY-MM-DD).")
+		return fmt.Errorf("Tanggal jadwal wajib diisi.")
 	}
 	if _, err := time.Parse("2006-01-02", req.ScheduleDate); err != nil {
-		return fmt.Errorf("Format tanggal jadwal tidak valid (YYYY-MM-DD).")
+		return fmt.Errorf("Format tanggal jadwal tidak valid. Gunakan format tahun-bulan-tanggal, contoh 2026-12-14.")
 	}
 	if req.StartTime == "" || req.EndTime == "" {
 		return fmt.Errorf("Jam mulai dan jam selesai wajib diisi (HH:MM).")
@@ -2830,19 +2830,19 @@ func validateCreateSchedule(req CreateScheduleRequest) error {
 func validateUpdateSchedule(req UpdateScheduleRequest) error {
 	if req.FacilityID != nil {
 		if _, err := uuid.Parse(*req.FacilityID); err != nil {
-			return fmt.Errorf("Facility ID tidak valid.")
+			return fmt.Errorf("ID fasilitas tidak valid.")
 		}
 	}
 	if req.PractitionerID != nil {
 		if *req.PractitionerID != "" {
 			if _, err := uuid.Parse(*req.PractitionerID); err != nil {
-				return fmt.Errorf("Practitioner ID tidak valid.")
+				return fmt.Errorf("ID praktisi tidak valid.")
 			}
 		}
 	}
 	if req.ServiceUnitID != nil {
 		if _, err := uuid.Parse(*req.ServiceUnitID); err != nil {
-			return fmt.Errorf("Service Unit ID tidak valid.")
+			return fmt.Errorf("ID unit layanan tidak valid.")
 		}
 	}
 	if req.ScheduleDate != nil {
@@ -2850,7 +2850,7 @@ func validateUpdateSchedule(req UpdateScheduleRequest) error {
 			return fmt.Errorf("Tanggal jadwal tidak boleh kosong.")
 		}
 		if _, err := time.Parse("2006-01-02", *req.ScheduleDate); err != nil {
-			return fmt.Errorf("Format tanggal jadwal tidak valid (YYYY-MM-DD).")
+			return fmt.Errorf("Format tanggal jadwal tidak valid. Gunakan format tahun-bulan-tanggal, contoh 2026-12-14.")
 		}
 	}
 	if req.StartTime != nil {
@@ -3009,7 +3009,7 @@ func isValidAppointmentTransition(from, to string) bool {
 func (h *AdminHandler) CreateAppointment(w http.ResponseWriter, r *http.Request) {
 	actor := identity.ActorFromContext(r.Context())
 	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		writeError(w, http.StatusInternalServerError, "Layanan sedang bermasalah. Coba lagi nanti.")
 		h.logAppointmentAccess(r, actor, "appointment.created", "error", "nil pool", "")
 		return
 	}
@@ -3051,12 +3051,12 @@ func (h *AdminHandler) CreateAppointment(w http.ResponseWriter, r *http.Request)
 	}
 	facilityID, ferr := uuid.Parse(req.FacilityID)
 	if ferr != nil {
-		writeError(w, http.StatusBadRequest, "Facility ID tidak valid.")
+		writeError(w, http.StatusBadRequest, "ID fasilitas tidak valid.")
 		h.logAppointmentAccess(r, actor, "appointment.created", "error", "invalid facility_id", "")
 		return
 	}
 	if !auth.FacilityScopeResultAllows(scope, facilityID) {
-		writeError(w, http.StatusForbidden, "Akses ditolak: facility_id di luar lingkup yang diizinkan.")
+		writeError(w, http.StatusForbidden, "Akses ditolak: fasilitas ini di luar lingkup yang diizinkan.")
 		h.logAppointmentAccess(r, actor, "appointment.created", "forbidden", "facility_id outside scope", req.FacilityID)
 		return
 	}
@@ -3103,7 +3103,7 @@ func (h *AdminHandler) CreateAppointment(w http.ResponseWriter, r *http.Request)
 func (h *AdminHandler) ListAppointments(w http.ResponseWriter, r *http.Request) {
 	actor := identity.ActorFromContext(r.Context())
 	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		writeError(w, http.StatusInternalServerError, "Layanan sedang bermasalah. Coba lagi nanti.")
 		h.logAppointmentAccess(r, actor, "appointment.list", "error", "nil pool", "")
 		return
 	}
@@ -3178,7 +3178,7 @@ func (h *AdminHandler) ListAppointments(w http.ResponseWriter, r *http.Request) 
 func (h *AdminHandler) UpdateAppointmentStatus(w http.ResponseWriter, r *http.Request) {
 	actor := identity.ActorFromContext(r.Context())
 	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		writeError(w, http.StatusInternalServerError, "Layanan sedang bermasalah. Coba lagi nanti.")
 		h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", "nil pool", "")
 		return
 	}
@@ -3300,7 +3300,7 @@ func (h *AdminHandler) UpdateAppointmentStatus(w http.ResponseWriter, r *http.Re
 	}
 	res, err := h.pool.Exec(ctx, updateQuery, updateArgs...)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Gagal mengupdate status janji temu.")
+		writeError(w, http.StatusInternalServerError, "Gagal memperbarui status janji temu.")
 		h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", err.Error(), apptFacility)
 		return
 	}

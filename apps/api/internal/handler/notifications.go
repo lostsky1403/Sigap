@@ -144,13 +144,13 @@ func (h *NotificationsHandler) ListNotifications(w http.ResponseWriter, r *http.
 	}
 	channel := r.URL.Query().Get("channel")
 	if channel != "" && !isAllowedChannel(channel) {
-		writeError(w, http.StatusBadRequest, "Channel tidak valid.")
+		writeError(w, http.StatusBadRequest, "Saluran tidak valid.")
 		h.log(actor, "notification.list", "error", "invalid channel", listFacilityID)
 		return
 	}
 	templateKey := strings.TrimSpace(r.URL.Query().Get("template_key"))
 	if len(templateKey) > 128 {
-		writeError(w, http.StatusBadRequest, "template_key terlalu panjang (maks 128 karakter).")
+		writeError(w, http.StatusBadRequest, "Kunci templat terlalu panjang (maks 128 karakter).")
 		h.log(actor, "notification.list", "error", "template_key too long", listFacilityID)
 		return
 	}
@@ -395,7 +395,7 @@ func parseOptionalTime(r *http.Request, name string) (time.Time, error) {
 	}
 	t, err := time.Parse(time.RFC3339, v)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("Format tanggal tidak valid. Gunakan ISO 8601 (YYYY-MM-DDTHH:mm:ssZ).")
+		return time.Time{}, fmt.Errorf("Format tanggal tidak valid. Periksa kembali tanggal yang Anda pilih.")
 	}
 	return t, nil
 }
@@ -483,10 +483,10 @@ func (h *NotificationsHandler) RetryNotification(w http.ResponseWriter, r *http.
 			writeError(w, http.StatusNotFound, "Notifikasi tidak ditemukan.")
 			h.log(actor, "notification.retry", "error", "not found", retryFacilityID)
 		case errors.Is(err, notification.ErrInvalidState):
-			writeError(w, http.StatusConflict, "Retry tidak diizinkan untuk status saat ini.")
+			writeError(w, http.StatusConflict, "Notifikasi tidak dapat dikirim ulang untuk status saat ini.")
 			h.log(actor, "notification.retry", "conflict", "invalid state", retryFacilityID)
 		default:
-			writeError(w, http.StatusInternalServerError, "Gagal melakukan retry.")
+			writeError(w, http.StatusInternalServerError, "Gagal mengulang pengiriman notifikasi.")
 			h.log(actor, "notification.retry", "error", err.Error(), retryFacilityID)
 		}
 		return
@@ -544,10 +544,10 @@ func (h *NotificationsHandler) CancelNotification(w http.ResponseWriter, r *http
 			writeError(w, http.StatusNotFound, "Notifikasi tidak ditemukan.")
 			h.log(actor, "notification.cancel", "error", "not found", cancelFacilityID)
 		case errors.Is(err, notification.ErrInvalidState):
-			writeError(w, http.StatusConflict, "Cancel tidak diizinkan untuk status saat ini.")
+			writeError(w, http.StatusConflict, "Notifikasi tidak dapat dibatalkan untuk status saat ini.")
 			h.log(actor, "notification.cancel", "conflict", "invalid state", cancelFacilityID)
 		default:
-			writeError(w, http.StatusInternalServerError, "Gagal melakukan cancel.")
+			writeError(w, http.StatusInternalServerError, "Gagal membatalkan notifikasi.")
 			h.log(actor, "notification.cancel", "error", err.Error(), cancelFacilityID)
 		}
 		return
@@ -579,7 +579,7 @@ func (h *NotificationsHandler) NotificationsRouter(w http.ResponseWriter, r *htt
 		}
 		id, ok := parseNotificationIDFromTail(rest)
 		if !ok {
-			writeError(w, http.StatusNotFound, "Endpoint tidak ditemukan.")
+			writeError(w, http.StatusNotFound, "Alamat yang diminta tidak ditemukan.")
 			return
 		}
 		// Rewrite the URL so the per-id handler can extract it.
@@ -592,7 +592,7 @@ func (h *NotificationsHandler) NotificationsRouter(w http.ResponseWriter, r *htt
 		case strings.HasSuffix(rest, "/retry"):
 			id, ok := parseNotificationIDFromTail(strings.TrimSuffix(rest, "/retry"))
 			if !ok {
-				writeError(w, http.StatusNotFound, "Endpoint tidak ditemukan.")
+				writeError(w, http.StatusNotFound, "Alamat yang diminta tidak ditemukan.")
 				return
 			}
 			r2 := r.Clone(r.Context())
@@ -601,14 +601,14 @@ func (h *NotificationsHandler) NotificationsRouter(w http.ResponseWriter, r *htt
 		case strings.HasSuffix(rest, "/cancel"):
 			id, ok := parseNotificationIDFromTail(strings.TrimSuffix(rest, "/cancel"))
 			if !ok {
-				writeError(w, http.StatusNotFound, "Endpoint tidak ditemukan.")
+				writeError(w, http.StatusNotFound, "Alamat yang diminta tidak ditemukan.")
 				return
 			}
 			r2 := r.Clone(r.Context())
 			r2.URL.Path = "/api/v1/admin/notifications/" + id.String()
 			h.serveByID(w, r2, id, "cancel")
 		default:
-			writeError(w, http.StatusNotFound, "Endpoint tidak ditemukan.")
+			writeError(w, http.StatusNotFound, "Alamat yang diminta tidak ditemukan.")
 		}
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -626,7 +626,7 @@ func (h *NotificationsHandler) serveByID(w http.ResponseWriter, r *http.Request,
 	case "cancel":
 		h.CancelNotification(w, r)
 	default:
-		writeError(w, http.StatusNotFound, "Endpoint tidak ditemukan.")
+		writeError(w, http.StatusNotFound, "Alamat yang diminta tidak ditemukan.")
 	}
 }
 

@@ -87,7 +87,7 @@ type appointmentOptionsResponse struct {
 func (h *AdminHandler) ListAppointmentOptions(w http.ResponseWriter, r *http.Request) {
 	actor := identity.ActorFromContext(r.Context())
 	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		writeError(w, http.StatusInternalServerError, "Layanan sedang bermasalah. Coba lagi nanti.")
 		h.logAppointmentAccess(r, actor, "appointment.options", "error", "nil pool", "")
 		return
 	}

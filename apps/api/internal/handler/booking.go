@@ -37,6 +37,30 @@ type BookingHandler struct {
 	notify         *notification.Service
 }
 
+// appointmentStatusLabelID renders a stored appointment status in plain
+// Indonesian for citizen-facing messages. The raw enum ("queued",
+// "checked_in") is an internal code; showing it asks the citizen to decode
+// the database. Unknown values fall back to a neutral phrase rather than
+// leaking the code.
+func appointmentStatusLabelID(status string) string {
+	switch status {
+	case "scheduled":
+		return "terjadwal"
+	case "queued":
+		return "sudah antre"
+	case "checked_in":
+		return "sudah check-in"
+	case "completed":
+		return "selesai"
+	case "cancelled":
+		return "dibatalkan"
+	case "no_show":
+		return "tidak hadir"
+	default:
+		return "sudah berubah"
+	}
+}
+
 // NewBookingHandler creates a handler with db pool and optional rate limiter.
 func NewBookingHandler(pool *pgxpool.Pool, rl *limiter.RateLimiter) *BookingHandler {
 	return &BookingHandler{pool: pool, limiter: rl}
@@ -103,7 +127,7 @@ type BookAppointmentResponse struct {
 // BookAppointment handles POST /api/v1/appointments (no auth required).
 func (h *BookingHandler) BookAppointment(w http.ResponseWriter, r *http.Request) {
 	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		writeError(w, http.StatusInternalServerError, "Layanan sedang bermasalah. Coba lagi nanti.")
 		return
 	}
 
@@ -846,7 +870,7 @@ func (h *BookingHandler) CheckInByCode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		writeError(w, http.StatusInternalServerError, "Layanan sedang bermasalah. Coba lagi nanti.")
 		return
 	}
 
@@ -891,7 +915,7 @@ func (h *BookingHandler) CheckInByCode(w http.ResponseWriter, r *http.Request) {
 	// with the same wording the legacy endpoint produces — the citizen
 	// already holds a valid code, so the useful fact is the state.
 	if status != "scheduled" {
-		writeError(w, http.StatusConflict, "Janji temu tidak dapat check-in dengan status: "+status)
+		writeError(w, http.StatusConflict, "Janji temu tidak dapat check-in karena statusnya "+appointmentStatusLabelID(status)+".")
 		return
 	}
 
@@ -933,7 +957,7 @@ func (h *BookingHandler) CheckInByCode(w http.ResponseWriter, r *http.Request) {
 //   - 409: atomic transition failed (lost race to concurrent request)
 func (h *BookingHandler) runCheckIn(w http.ResponseWriter, r *http.Request, id, code string) {
 	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		writeError(w, http.StatusInternalServerError, "Layanan sedang bermasalah. Coba lagi nanti.")
 		return
 	}
 
@@ -999,7 +1023,7 @@ func (h *BookingHandler) runCheckIn(w http.ResponseWriter, r *http.Request, id, 
 				return
 			}
 			// Code matched but status was wrong — already checked in.
-			writeError(w, http.StatusConflict, "Janji temu tidak dapat check-in dengan status: "+dbStatus)
+			writeError(w, http.StatusConflict, "Janji temu tidak dapat check-in karena statusnya "+appointmentStatusLabelID(dbStatus)+".")
 			return
 		}
 		slog.Error("atomic check-in transition failed",
@@ -1256,7 +1280,7 @@ func (h *BookingHandler) CancelAppointment(w http.ResponseWriter, r *http.Reques
 	}
 
 	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		writeError(w, http.StatusInternalServerError, "Layanan sedang bermasalah. Coba lagi nanti.")
 		return
 	}
 

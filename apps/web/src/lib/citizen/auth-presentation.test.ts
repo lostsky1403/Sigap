@@ -178,7 +178,7 @@ describe('AuthForms states', () => {
 	it('renders the 503 configuration failure as an outage, not as an operator string', async () => {
 		render(AuthForms, {
 			mode: 'login',
-			message: 'Autentikasi belum dikonfigurasi.'
+			message: 'Layanan masuk belum tersedia. Coba lagi nanti.'
 		});
 		await waitFor(() => expect(screen.getByTestId('auth-unavailable')).toBeTruthy());
 
@@ -186,14 +186,14 @@ describe('AuthForms states', () => {
 		// disabled form would be an interactive-looking thing that is not one.
 		expect(screen.queryByTestId('auth-form')).toBeNull();
 
-		// "Autentikasi belum dikonfigurasi." is an operator-facing string about
+		// "Layanan masuk belum tersedia" is an operator-facing string about
 		// server configuration, and showing it to a citizen tells them the
 		// department has not finished setting up the service.
 		const text = screen.getByTestId('auth-unavailable').textContent ?? '';
 		expect(text).toContain('Masuk gagal karena terjadi gangguan pada layanan.');
 		expect(text).toContain('Silakan coba lagi dalam beberapa saat.');
-		expect(text).not.toContain('Autentikasi belum dikonfigurasi.');
-		expect(text).not.toContain('belum dikonfigurasi');
+		expect(text).not.toContain('Layanan masuk belum tersedia');
+		expect(text).not.toContain('belum tersedia');
 	});
 
 	it('attributes a confirmation mismatch to the confirm field, not a banner', async () => {

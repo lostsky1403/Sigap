@@ -91,7 +91,7 @@ func (h *PatientHandler) PatientStatusLookup(w http.ResponseWriter, r *http.Requ
 	// lookup can absorb for free.
 	code := strings.Join(strings.Fields(r.URL.Query().Get("code")), "")
 	if code == "" {
-		writeError(w, http.StatusBadRequest, "Parameter 'code' diperlukan.")
+		writeError(w, http.StatusBadRequest, "Kode wajib diisi.")
 		return
 	}
 

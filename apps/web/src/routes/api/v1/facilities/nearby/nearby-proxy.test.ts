@@ -103,7 +103,7 @@ describe('GET /api/v1/facilities/nearby — fail-closed pass-through', () => {
 			new Response(
 				JSON.stringify({
 					success: false,
-					error: 'lat and lon query parameters are required and must be valid coordinates'
+					error: 'Parameter lat dan lon wajib diisi dengan koordinat yang valid.'
 				}),
 				{ status: 400 }
 			)
@@ -118,7 +118,7 @@ describe('GET /api/v1/facilities/nearby — fail-closed pass-through', () => {
 	it('passes an upstream 503 (facility data unavailable) through with its status preserved', async () => {
 		fetchMock.mockImplementation(async () =>
 			new Response(
-				JSON.stringify({ success: false, error: 'facility data is unavailable' }),
+				JSON.stringify({ success: false, error: 'Data fasilitas sedang tidak tersedia. Coba lagi nanti.' }),
 				{ status: 503 }
 			)
 		);

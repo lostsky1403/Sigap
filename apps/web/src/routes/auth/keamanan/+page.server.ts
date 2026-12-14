@@ -72,7 +72,7 @@ export const actions: Actions = {
 	async enable(event) {
 		const { request, locals } = event;
 		if (!locals.auth) {
-			return fail(503, { message: 'Autentikasi belum dikonfigurasi.' });
+			return fail(503, { message: 'Layanan masuk belum tersedia. Coba lagi nanti.' });
 		}
 		if (!allowTwoFactor(event.getClientAddress())) {
 			return fail(429, { message: 'Terlalu banyak percobaan. Coba lagi nanti.' });
@@ -118,7 +118,7 @@ export const actions: Actions = {
 	async verify(event) {
 		const { request, locals } = event;
 		if (!locals.auth) {
-			return fail(503, { message: 'Autentikasi belum dikonfigurasi.' });
+			return fail(503, { message: 'Layanan masuk belum tersedia. Coba lagi nanti.' });
 		}
 		if (!allowTwoFactor(event.getClientAddress())) {
 			return fail(429, { message: 'Terlalu banyak percobaan. Coba lagi nanti.' });
@@ -156,7 +156,7 @@ export const actions: Actions = {
 	async disable(event) {
 		const { request, locals } = event;
 		if (!locals.auth) {
-			return fail(503, { message: 'Autentikasi belum dikonfigurasi.' });
+			return fail(503, { message: 'Layanan masuk belum tersedia. Coba lagi nanti.' });
 		}
 		if (!allowTwoFactor(event.getClientAddress())) {
 			return fail(429, { message: 'Terlalu banyak percobaan. Coba lagi nanti.' });
@@ -180,7 +180,7 @@ export const actions: Actions = {
 	async regenerate(event) {
 		const { request, locals } = event;
 		if (!locals.auth) {
-			return fail(503, { message: 'Autentikasi belum dikonfigurasi.' });
+			return fail(503, { message: 'Layanan masuk belum tersedia. Coba lagi nanti.' });
 		}
 		if (!allowTwoFactor(event.getClientAddress())) {
 			return fail(429, { message: 'Terlalu banyak percobaan. Coba lagi nanti.' });

@@ -33,7 +33,7 @@ export function resolveApiBase(): { base: string } | { unavailable: Response } {
 		);
 		return {
 			unavailable: json(
-				{ success: false, error: 'Layanan sedang tidak tersedia.' },
+				{ success: false, error: 'Layanan sedang tidak tersedia. Coba lagi nanti.' },
 				{ status: 503 }
 			)
 		};

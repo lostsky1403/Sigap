@@ -21,7 +21,7 @@ export const actions: Actions = {
 	async default(event) {
 		const { request, locals } = event;
 		if (!locals.auth) {
-			return fail(503, { message: 'Autentikasi belum dikonfigurasi.' });
+			return fail(503, { message: 'Layanan masuk belum tersedia. Coba lagi nanti.' });
 		}
 		if (!allowResetPassword(event.getClientAddress())) {
 			return fail(429, { message: 'Terlalu banyak percobaan. Coba lagi nanti.' });

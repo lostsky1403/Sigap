@@ -60,7 +60,7 @@ func TestAdminPractitionersRouting_RealMux(t *testing.T) {
 			path:        "/api/v1/admin/practitioners",
 			body:        `{}`,
 			wantStatus:  http.StatusBadRequest,
-			wantErrText: "Facility ID tidak valid.",
+			wantErrText: "ID fasilitas tidak valid.",
 		},
 		{
 			name:        "POST practitioners with a valid body reaches the scope gate",
@@ -76,7 +76,7 @@ func TestAdminPractitionersRouting_RealMux(t *testing.T) {
 			path:        "/api/v1/admin/practitioners/" + validUUID,
 			body:        `{}`,
 			wantStatus:  http.StatusBadRequest,
-			wantErrText: "Tidak ada field yang diupdate.",
+			wantErrText: "Tidak ada data yang diubah.",
 		},
 		{
 			name:       "DELETE practitioner is a 405: no DELETE in v1",

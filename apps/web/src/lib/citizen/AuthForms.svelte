@@ -94,11 +94,11 @@
 	let showConfirm = false;
 	/**
 	 * The outage state, described in the citizen's terms rather than the
-	 * operator's. "Autentikasi belum dikonfigurasi." tells someone the
-	 * department has not finished setting up the service, which is not useful
-	 * to them and is not theirs to fix.
+	 * operator's. The server's "Layanan masuk belum tersedia" is about the
+	 * service, not about anything the citizen typed, and it is not theirs
+	 * to fix.
 	 */
-	$: isUnavailable = authConfigured === false || /belum dikonfigurasi/i.test(serverMessage);
+	$: isUnavailable = authConfigured === false || /belum tersedia/i.test(serverMessage);
 
 	/**
 	 * Only the confirmation mismatch is attributed to a field. Everything else

@@ -90,7 +90,7 @@ type scheduleOptionsResponse struct {
 func (h *AdminHandler) ListScheduleOptions(w http.ResponseWriter, r *http.Request) {
 	actor := identity.ActorFromContext(r.Context())
 	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		writeError(w, http.StatusInternalServerError, "Layanan sedang bermasalah. Coba lagi nanti.")
 		h.logScheduleAccess(r, actor, "schedule.options", "error", "nil pool", "")
 		return
 	}

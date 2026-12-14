@@ -821,7 +821,7 @@ func TestCheckInByCode_AlreadyCheckedIn_Returns409(t *testing.T) {
 	if rec2.Code != http.StatusConflict {
 		t.Errorf("second attempt: expected 409, got %d: %s", rec2.Code, rec2.Body.String())
 	}
-	if !bytes.Contains(rec2.Body.Bytes(), []byte("tidak dapat check-in dengan status:")) {
+	if !bytes.Contains(rec2.Body.Bytes(), []byte("tidak dapat check-in karena statusnya")) {
 		t.Errorf("expected state-naming 409 body, got %s", rec2.Body.String())
 	}
 }

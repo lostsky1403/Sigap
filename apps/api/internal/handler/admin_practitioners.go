@@ -137,7 +137,7 @@ func (h *AdminHandler) logPractitionerAccess(r *http.Request, actor identity.Act
 
 func validateCreatePractitioner(req createPractitionerRequest) error {
 	if _, err := uuid.Parse(req.FacilityID); err != nil {
-		return fmt.Errorf("Facility ID tidak valid.")
+		return fmt.Errorf("ID fasilitas tidak valid.")
 	}
 	name := strings.TrimSpace(req.DisplayName)
 	if name == "" || len(name) > 100 {
@@ -243,7 +243,7 @@ func (h *AdminHandler) ListPractitioners(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		writeError(w, http.StatusInternalServerError, "Layanan sedang bermasalah. Coba lagi nanti.")
 		h.logPractitionerAccess(r, actor, "practitioner.list", "error", "nil pool", "", facilityIDString(&listFilter))
 		return
 	}
@@ -331,7 +331,7 @@ func (h *AdminHandler) GetPractitioner(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		writeError(w, http.StatusInternalServerError, "Layanan sedang bermasalah. Coba lagi nanti.")
 		h.logPractitionerAccess(r, actor, "practitioner.get", "error", "nil pool", id, "")
 		return
 	}
@@ -412,12 +412,12 @@ func (h *AdminHandler) CreatePractitioner(w http.ResponseWriter, r *http.Request
 	}
 	facilityID, ferr := uuid.Parse(req.FacilityID)
 	if ferr != nil {
-		writeError(w, http.StatusBadRequest, "Facility ID tidak valid.")
+		writeError(w, http.StatusBadRequest, "ID fasilitas tidak valid.")
 		h.logPractitionerAccess(r, actor, "practitioner.created", "error", "invalid facility_id", "", "")
 		return
 	}
 	if !auth.FacilityScopeResultAllows(scope, facilityID) {
-		writeError(w, http.StatusForbidden, "Akses ditolak: facility_id di luar lingkup yang diizinkan.")
+		writeError(w, http.StatusForbidden, "Akses ditolak: fasilitas ini di luar lingkup yang diizinkan.")
 		h.logPractitionerAccess(r, actor, "practitioner.created", "forbidden", "facility_id outside scope", "", req.FacilityID)
 		return
 	}
@@ -430,7 +430,7 @@ func (h *AdminHandler) CreatePractitioner(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		writeError(w, http.StatusInternalServerError, "Layanan sedang bermasalah. Coba lagi nanti.")
 		h.logPractitionerAccess(r, actor, "practitioner.created", "error", "nil pool", "", req.FacilityID)
 		return
 	}
@@ -505,7 +505,7 @@ func (h *AdminHandler) UpdatePractitioner(w http.ResponseWriter, r *http.Request
 		argIdx++
 	}
 	if len(setClauses) == 0 {
-		writeError(w, http.StatusBadRequest, "Tidak ada field yang diupdate.")
+		writeError(w, http.StatusBadRequest, "Tidak ada data yang diubah.")
 		h.logPractitionerAccess(r, actor, "practitioner.updated", "error", "no fields", id, "")
 		return
 	}
@@ -524,7 +524,7 @@ func (h *AdminHandler) UpdatePractitioner(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		writeError(w, http.StatusInternalServerError, "Layanan sedang bermasalah. Coba lagi nanti.")
 		h.logPractitionerAccess(r, actor, "practitioner.updated", "error", "nil pool", id, "")
 		return
 	}
@@ -584,7 +584,7 @@ func (h *AdminHandler) UpdatePractitioner(w http.ResponseWriter, r *http.Request
 			h.logPractitionerAccess(r, actor, "practitioner.updated", "not_found", id, id, facilityIDString(storedFacilityID))
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "Gagal mengupdate praktisi.")
+		writeError(w, http.StatusInternalServerError, "Gagal memperbarui praktisi.")
 		h.logPractitionerAccess(r, actor, "practitioner.updated", "error", err.Error(), id, facilityIDString(storedFacilityID))
 		return
 	}
@@ -644,7 +644,7 @@ func (h *AdminHandler) ListPractitionerOptions(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if h.pool == nil {
-		writeError(w, http.StatusInternalServerError, "Database connection unavailable.")
+		writeError(w, http.StatusInternalServerError, "Layanan sedang bermasalah. Coba lagi nanti.")
 		h.logPractitionerAccess(r, actor, "practitioner.options", "error", "nil pool", "", "")
 		return
 	}

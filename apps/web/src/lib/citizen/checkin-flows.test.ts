@@ -365,9 +365,9 @@ describe('/appointments/check-in: other server states', () => {
 	it('renders a 409 with the backend message verbatim', async () => {
 		// The backend names the actual status, which is the useful part.
 		await submitExpectingError(
-			{ success: false, error: 'Janji temu tidak dapat check-in dengan status: queued' },
+			{ success: false, error: 'Janji temu tidak dapat check-in karena statusnya sudah antre.' },
 			409,
-			'status: queued'
+			'statusnya sudah antre'
 		);
 	});
 
@@ -384,7 +384,7 @@ describe('/appointments/check-in: other server states', () => {
 		// borrow the wrong-code copy.
 		for (const [status, message] of [
 			[404, 'Kode tidak ditemukan.'],
-			[409, 'Janji temu tidak dapat check-in dengan status: completed'],
+			[409, 'Janji temu tidak dapat check-in karena statusnya selesai.'],
 			[429, 'Terlalu banyak percobaan. Coba lagi nanti.']
 		] as const) {
 			document.body.innerHTML = '';

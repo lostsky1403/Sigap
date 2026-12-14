@@ -241,8 +241,8 @@ func TestPatientStatusLookup_EmptyCode(t *testing.T) {
 	if body["success"] != false {
 		t.Errorf("expected success=false, got %v", body["success"])
 	}
-	if body["error"] != "Parameter 'code' diperlukan." {
-		t.Errorf("expected error 'Parameter 'code' diperlukan.', got %v", body["error"])
+	if body["error"] != "Kode wajib diisi." {
+		t.Errorf("expected error 'Kode wajib diisi.', got %v", body["error"])
 	}
 }
 

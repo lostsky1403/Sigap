@@ -124,7 +124,7 @@ func TestAdminFacilitiesRouting_BarePathReachesTheDispatcher(t *testing.T) {
 			method:      http.MethodPatch,
 			path:        "/api/v1/admin/facilities/" + validUUID,
 			// A real changed field, because UpdateFacility rejects an empty
-			// body ("Tidak ada field yang diupdate.") before it authorizes. The
+			// body ("Tidak ada data yang diubah.") before it authorizes. The
 			// branch under test is the one AFTER that check.
 			body:        `{"name":"Klinik Uji"}`,
 			wantStatus:  http.StatusNotFound,

@@ -156,9 +156,9 @@ export function validateScheduleForm(
 	}
 
 	if (values.schedule_date.trim() === '') {
-		errors.schedule_date = 'Tanggal jadwal wajib diisi (YYYY-MM-DD).';
+		errors.schedule_date = 'Tanggal jadwal wajib diisi.';
 	} else if (!isIsoDate(values.schedule_date)) {
-		errors.schedule_date = 'Format tanggal jadwal tidak valid (YYYY-MM-DD).';
+		errors.schedule_date = 'Format tanggal jadwal tidak valid. Gunakan format tahun-bulan-tanggal, contoh 2026-12-14.';
 	}
 
 	if (values.start_time.trim() === '' || values.end_time.trim() === '') {
