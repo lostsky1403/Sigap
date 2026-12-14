@@ -211,6 +211,20 @@ func registerAuditRoutes(mux *http.ServeMux, auditH *handler.AuditHandler) {
 	})
 }
 
+// registerSealRoutes registers the Fase 2 public seal surface: node
+// public keys (discovery) and signed audit checkpoints. Named function
+// for the same routing-test reason as registerPublicCatalogRoutes.
+func registerSealRoutes(mux *http.ServeMux, sealH *handler.SealHandler) {
+	mux.HandleFunc("/.well-known/sigap-keys", enableCORS(sealH.PublicKeys))
+	mux.HandleFunc("/api/v1/public/audit-checkpoints", enableCORS(sealH.PublicCheckpoints))
+	mux.HandleFunc("/api/v1/public/audit-checkpoints/latest", enableCORS(sealH.PublicLatestCheckpoint))
+	slog.Info("seal routes registered", "paths", []string{
+		"/.well-known/sigap-keys",
+		"/api/v1/public/audit-checkpoints",
+		"/api/v1/public/audit-checkpoints/latest",
+	})
+}
+
 // resolveListenAddr returns the address the API listens on, from
 // SIGAP_API_HOST and SIGAP_API_PORT.
 //
@@ -491,6 +505,11 @@ func main() {
 		registerPublicCatalogRoutes(mux, handler.NewCatalogHandler(dbPool))
 		slog.Info("public catalog routes registered")
 	}
+
+	// Fase 2 node seal publication. Registered even without a database:
+	// the key endpoint can still serve the operator key file, and the
+	// checkpoint endpoints answer an honest 503 instead of 401.
+	registerSealRoutes(mux, handler.NewSealHandler(dbPool))
 
 	// Admin endpoints: protected by facility.read and facility.manage permissions via RequirePermission
 	if adminH != nil {

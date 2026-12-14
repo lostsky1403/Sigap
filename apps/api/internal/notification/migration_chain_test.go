@@ -2,7 +2,7 @@ package notification
 
 // Fresh-chain migration tests. The historical 0011 transition tests in
 // migration_transition_test.go deliberately stage only 0001..0011; these tests
-// cover the CURRENT 0001..0022 chain through the real runner, its version-only
+// cover the CURRENT 0001..0023 chain through the real runner, its version-only
 // ledger, checksum recording, ordering and idempotency.
 //
 // Requires DATABASE_URL (a server connection with CREATEDB); skips when unset.
@@ -47,11 +47,11 @@ func sha256File(t *testing.T, path string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// TestFreshMigrationChain_0022 verifies that the real runner applies every
-// migration 0001..0022 exactly once in forward order, records the correct
+// TestFreshMigrationChain_0023 verifies that the real runner applies every
+// migration 0001..0023 exactly once in forward order, records the correct
 // checksum, is idempotent on re-run, and that the previously applied 0001..0011
 // files are byte-for-byte the canonical versions.
-func TestFreshMigrationChain_0022(t *testing.T) {
+func TestFreshMigrationChain_0023(t *testing.T) {
 	pool := migPool(t)
 	ctx := context.Background()
 
@@ -63,8 +63,8 @@ func TestFreshMigrationChain_0022(t *testing.T) {
 	if err != nil {
 		t.Fatalf("discover migrations: %v", err)
 	}
-	if len(migrations) != 22 {
-		t.Fatalf("expected 22 migrations in the chain, got %d", len(migrations))
+	if len(migrations) != 23 {
+		t.Fatalf("expected 23 migrations in the chain, got %d", len(migrations))
 	}
 	for i, m := range migrations {
 		if m.Version != i+1 {
@@ -76,8 +76,8 @@ func TestFreshMigrationChain_0022(t *testing.T) {
 	if err != nil {
 		t.Fatalf("apply full chain: %v", err)
 	}
-	if n != 22 {
-		t.Fatalf("expected 22 newly applied migrations, got %d", n)
+	if n != 23 {
+		t.Fatalf("expected 23 newly applied migrations, got %d", n)
 	}
 
 	var count int
@@ -85,11 +85,11 @@ func TestFreshMigrationChain_0022(t *testing.T) {
 	var outOfOrder int
 	if err := pool.QueryRow(ctx,
 		`SELECT count(*), count(DISTINCT version),
-		        count(*) FILTER (WHERE version < 1 OR version > 22)::int
+		        count(*) FILTER (WHERE version < 1 OR version > 23)::int
 		   FROM schema_migrations`).Scan(&count, &distinct, &outOfOrder); err != nil {
 		t.Fatalf("read ledger: %v", err)
 	}
-	if count != 22 || distinct != 22 || outOfOrder != 0 {
+	if count != 23 || distinct != 23 || outOfOrder != 0 {
 		t.Fatalf("ledger wrong: rows=%d distinct=%d out-of-range=%d", count, distinct, outOfOrder)
 	}
 
@@ -124,8 +124,8 @@ func TestFreshMigrationChain_0022(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&after); err != nil {
 		t.Fatalf("re-read ledger: %v", err)
 	}
-	if after != 22 {
-		t.Fatalf("ledger changed on re-run: %d rows, want 22", after)
+	if after != 23 {
+		t.Fatalf("ledger changed on re-run: %d rows, want 23", after)
 	}
 
 	// Schema compatibility: the objects introduced by 0012..0014 are present,
@@ -223,6 +223,24 @@ func TestFreshMigrationChain_0022(t *testing.T) {
 		`SELECT count(*) FROM pg_trigger
 		  WHERE tgrelid = 'audit_events'::regclass AND NOT tgisinternal`).Scan(&auditTriggers); err != nil || auditTriggers != 2 {
 		t.Fatalf("audit_events trigger probe failed: triggers=%d err=%v (want 2 after 0022)", auditTriggers, err)
+	}
+	// 0023 adds the Fase 2 checkpoint table: append-only triggers, no
+	// permission keys, empty on a fresh chain (checkpoints are created
+	// by the operator CLI, never by migration).
+	var cpCols, cpTriggers, cpRows int
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM information_schema.columns
+		  WHERE table_name='audit_checkpoints'
+		    AND column_name IN ('checkpoint_seq','node_id','kid','public_key','head_seq','head_hash','prev_checkpoint_hash','checkpoint_hash','signature')`).Scan(&cpCols); err != nil || cpCols != 9 {
+		t.Fatalf("audit_checkpoints column probe failed: columns=%d err=%v (want 9 after 0023)", cpCols, err)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM pg_trigger
+		  WHERE tgrelid = 'audit_checkpoints'::regclass AND NOT tgisinternal`).Scan(&cpTriggers); err != nil || cpTriggers != 2 {
+		t.Fatalf("audit_checkpoints trigger probe failed: triggers=%d err=%v (want 2 after 0023)", cpTriggers, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM audit_checkpoints`).Scan(&cpRows); err != nil || cpRows != 0 {
+		t.Fatalf("audit_checkpoints must start empty: rows=%d err=%v", cpRows, err)
 	}
 }
 

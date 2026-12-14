@@ -7,6 +7,14 @@
 //	audit-verify -export         write the table as JSONL to stdout
 //	audit-verify -file dump.jsonl  verify an export offline, no database
 //
+// Fase 2 checkpoints (node seal, docs/operations/node-seal.md):
+//
+//	audit-verify -checkpoints cps.jsonl -keys keys.json [-file dump.jsonl]
+//	    additionally verify signed checkpoints: signatures, linkage, and
+//	    that each checkpoint's head hash still matches the chain at its
+//	    seq. Without -file the live table is the chain; with -file the
+//	    export is, fully offline.
+//
 // Exit codes: 0 chain verified, 1 chain broken (reason on stdout),
 // 2 usage/connection error. Schedule the live mode (e.g. daily cron) and
 // alert on exit 1; keep the printed head_seq/head_hash somewhere the
@@ -27,6 +35,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sigap/sigap/apps/api/internal/audit"
+	"github.com/sigap/sigap/apps/api/internal/seal"
 )
 
 // exportRow is the JSONL wire form of one audit_events row: every stored
@@ -131,10 +140,102 @@ func printReport(rep audit.Report) int {
 	return 1
 }
 
+// loadCheckpoints reads checkpoint JSONL (audit-checkpoint list output or
+// the public endpoint's history rendered one per line).
+func loadCheckpoints(path string) ([]seal.Checkpoint, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var out []seal.Checkpoint
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	line := 0
+	for sc.Scan() {
+		line++
+		if len(bytes.TrimSpace(sc.Bytes())) == 0 {
+			continue
+		}
+		var cp seal.Checkpoint
+		dec := json.NewDecoder(bytes.NewReader(sc.Bytes()))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&cp); err != nil {
+			return nil, fmt.Errorf("line %d: %w", line, err)
+		}
+		out = append(out, cp)
+	}
+	return out, sc.Err()
+}
+
+// verifyCheckpointsAgainstRows checks checkpoint signatures, linkage and
+// head-hash agreement with an already chain-verified row set. Returns 0
+// or 1 (broken), printing the reason.
+func verifyCheckpointsAgainstRows(cps []seal.Checkpoint, keys seal.KeySet, rows []audit.Row) int {
+	if len(cps) == 0 {
+		fmt.Println("BROKEN: no checkpoints in file")
+		return 1
+	}
+	for _, cp := range cps {
+		if err := cp.VerifySignature(keys); err != nil {
+			fmt.Printf("BROKEN: checkpoint head_seq %d: %v\n", cp.HeadSeq, err)
+			return 1
+		}
+	}
+	if err := seal.VerifyCheckpointChain(cps); err != nil {
+		fmt.Printf("BROKEN: %v\n", err)
+		return 1
+	}
+	bySeq := map[int64]string{}
+	for _, r := range rows {
+		if r.HashVersion == 2 && r.EventHash != nil {
+			bySeq[r.Seq] = *r.EventHash
+		}
+	}
+	for _, cp := range cps {
+		if err := cp.VerifyAgainstHead(func(seq int64) (string, bool) {
+			h, ok := bySeq[seq]
+			return h, ok
+		}); err != nil {
+			fmt.Printf("BROKEN: %v\n", err)
+			return 1
+		}
+	}
+	latest := cps[len(cps)-1]
+	fmt.Printf("OK: %d checkpoint(s) verified; latest seals head seq %d hash %s (kid %s)\n",
+		len(cps), latest.HeadSeq, latest.HeadHash, latest.KID)
+	return 0
+}
+
 func run() int {
 	export := flag.Bool("export", false, "write audit_events as JSONL to stdout (needs DATABASE_URL)")
 	file := flag.String("file", "", "verify a JSONL export offline instead of the live table")
+	cpsFile := flag.String("checkpoints", "", "also verify signed checkpoints from this JSONL file (Fase 2 node seal)")
+	keysFile := flag.String("keys", "", "public key document for -checkpoints (/.well-known/sigap-keys form)")
 	flag.Parse()
+
+	var cps []seal.Checkpoint
+	var keys seal.KeySet
+	if *cpsFile != "" {
+		if *keysFile == "" {
+			fmt.Fprintln(os.Stderr, "audit-verify: -checkpoints requires -keys")
+			return 2
+		}
+		var err error
+		if cps, err = loadCheckpoints(*cpsFile); err != nil {
+			fmt.Fprintf(os.Stderr, "audit-verify: %v\n", err)
+			return 2
+		}
+		keysData, err := os.ReadFile(*keysFile)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "audit-verify: %v\n", err)
+			return 2
+		}
+		if keys, err = seal.ParseKeySet(keysData); err != nil {
+			fmt.Fprintf(os.Stderr, "audit-verify: %v\n", err)
+			return 2
+		}
+	}
 
 	if *file != "" {
 		f, err := os.Open(*file)
@@ -148,7 +249,13 @@ func run() int {
 			fmt.Fprintf(os.Stderr, "audit-verify: %v\n", err)
 			return 2
 		}
-		return printReport(audit.VerifyRows(rows))
+		if code := printReport(audit.VerifyRows(rows)); code != 0 {
+			return code
+		}
+		if *cpsFile != "" {
+			return verifyCheckpointsAgainstRows(cps, keys, rows)
+		}
+		return 0
 	}
 
 	dbURL := os.Getenv("DATABASE_URL")
@@ -181,12 +288,18 @@ func run() int {
 		return 0
 	}
 
-	rep, err := audit.VerifyChain(ctx, pool)
+	rows, err := audit.LoadRows(ctx, pool)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "audit-verify: %v\n", err)
 		return 2
 	}
-	return printReport(rep)
+	if code := printReport(audit.VerifyRows(rows)); code != 0 {
+		return code
+	}
+	if *cpsFile != "" {
+		return verifyCheckpointsAgainstRows(cps, keys, rows)
+	}
+	return 0
 }
 
 func main() { os.Exit(run()) }

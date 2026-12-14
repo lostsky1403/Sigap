@@ -78,7 +78,9 @@ The hash is **unkeyed**. Anyone with write access to the whole database
 can recompute a self-consistent chain from genesis. v2 makes partial
 edits, deletions, insertions and forks evident, and makes the head hash
 worth copying somewhere the database operator cannot rewrite. Keyed
-node sealing and external anchoring are Fase 2; do not claim them yet.
+node sealing and signed checkpoints are Fase 2 — see
+[node-seal.md](node-seal.md). External anchoring beyond simple
+publication (RFC 3161 / PSrE) is a later step; do not claim it yet.
 
 ## Genesis and the legacy segment
 
@@ -124,7 +126,9 @@ alarm that matters.
 
 Suggested schedule: daily, after the backup job, output appended to the
 ops log. Wiring that cron on production is a deploy-time decision, not
-part of the migration.
+part of the migration. With Fase 2, `audit-verify` also accepts
+`-checkpoints cps.jsonl -keys keys.json` to verify signed checkpoints
+against the chain (live or `-file` export); see node-seal.md.
 
 ## Retention
 
