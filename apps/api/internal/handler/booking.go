@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sigap/sigap/apps/api/internal/audit"
+	"github.com/sigap/sigap/apps/api/internal/consent"
 	"github.com/sigap/sigap/apps/api/internal/identity"
 	"github.com/sigap/sigap/apps/api/internal/limiter"
 	"github.com/sigap/sigap/apps/api/internal/notification"
@@ -90,12 +91,12 @@ func (h *BookingHandler) WithAudit(a *audit.Service) *BookingHandler {
 }
 
 // ConsentTextVersion is the version of the booking consent text the
-// citizen agreed to (P-18, finding #4 L5.2). The full Indonesian text
-// lives in the booking form (web) and in design/patient-identity-
-// consent.md §6; the ledger stores only the version so a future text
-// change is traceable per booking. An unknown version is refused
+// citizen agreed to (P-18, finding #4 L5.2). The canonical wording
+// lives in internal/consent/text.go (Fase 3 slice 5); the ledger
+// stores the version AND the SHA-256 of that exact wording, the
+// grantee facility, and the expiry. An unknown version is refused
 // fail-closed rather than recorded against the wrong text.
-const ConsentTextVersion = "v1"
+const ConsentTextVersion = consent.AppointmentTextVersion
 
 // BookAppointmentRequest is the public booking payload.
 type BookAppointmentRequest struct {
@@ -195,7 +196,7 @@ func (h *BookingHandler) BookAppointment(w http.ResponseWriter, r *http.Request)
 	// the audit reader can filter resource_type=consent and see every
 	// grant (and, via the withdrawal endpoint, every withdrawal) without
 	// digging through appointment events. No phone in the metadata.
-	h.logConsentEvent(r, "consent.granted", result.ConsentID, result.ID, result.ConsentTextVersion, req.FacilityID)
+	h.logConsentEvent(r, "consent.granted", result.ConsentID, result.ID, result.ConsentTextVersion, result.ConsentTextHash, req.FacilityID)
 
 	// Notification outbox trigger (fire-and-forget). We pass the
 	// booking-id and the patient contact to the enqueue helper; the
@@ -231,6 +232,7 @@ type appointmentCreateResult struct {
 	CheckinCode        string
 	ConsentID          string
 	ConsentTextVersion string
+	ConsentTextHash    string
 	AppointmentTime    time.Time
 }
 
@@ -490,14 +492,23 @@ func createAppointmentRecord(ctx context.Context, pool *pgxpool.Pool, req BookAp
 		return fail(http.StatusInternalServerError, "Gagal menyimpan janji temu.")
 	}
 
-	// P-18: the consent ledger row is written in the SAME transaction as
-	// the appointment, so a booking can never exist without its consent
-	// record and a consent record can never exist without its booking.
-	// The row carries the canonical phone (P-17) and the text version the
-	// citizen agreed to; withdrawal later flips withdrawn_at in place.
+	// P-18 + Fase 3 slice 5: the consent ledger row is written in the
+	// SAME transaction as the appointment, so a booking can never exist
+	// without its consent record and a consent record can never exist
+	// without its booking. The row carries the canonical phone (P-17),
+	// the text version AND the SHA-256 of the canonical wording for
+	// that version (internal/consent/text.go), the grantee (the
+	// facility this booking is with), the purpose, and the expiry
+	// (appointment + 30 days); withdrawal later flips withdrawn_at in
+	// place. An unknown version has no canonical hash and is refused
+	// here as well as in validation — never recorded hash-less.
 	consentVersion := req.ConsentTextVersion
 	if consentVersion == "" {
 		consentVersion = ConsentTextVersion
+	}
+	consentTextHash, hashOK := consent.TextHash(consentVersion)
+	if !hashOK {
+		return fail(http.StatusBadRequest, "Versi teks persetujuan tidak dikenal.")
 	}
 	consentPhoneEnc, err := encField("patient_consents", "patient_phone", phone)
 	if err != nil {
@@ -507,10 +518,13 @@ func createAppointmentRecord(ctx context.Context, pool *pgxpool.Pool, req BookAp
 	var consentID string
 	err = tx.QueryRow(ctx,
 		`INSERT INTO patient_consents
-		 (appointment_id, patient_id, patient_phone_enc, patient_phone_blind, purpose, text_version)
-		 VALUES ($1, $2, $3, $4, 'appointment', $5)
+		 (appointment_id, patient_id, patient_phone_enc, patient_phone_blind, purpose, text_version,
+		  text_hash, grantee_type, grantee_id, expires_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		 RETURNING id`,
-		id, patientID, consentPhoneEnc, phoneBlindIdx, consentVersion).Scan(&consentID)
+		id, patientID, consentPhoneEnc, phoneBlindIdx, consent.AppointmentPurpose, consentVersion,
+		consentTextHash, consent.GranteeFacility, req.FacilityID,
+		consent.AppointmentExpiry(aptTime)).Scan(&consentID)
 	if err != nil {
 		slog.Error("booking consent insert failed",
 			"facility_id", req.FacilityID,
@@ -534,6 +548,7 @@ func createAppointmentRecord(ctx context.Context, pool *pgxpool.Pool, req BookAp
 		CheckinCode:        code,
 		ConsentID:          consentID,
 		ConsentTextVersion: consentVersion,
+		ConsentTextHash:    consentTextHash,
 		AppointmentTime:    aptTime,
 	}, nil
 }
@@ -1579,7 +1594,7 @@ func (h *BookingHandler) logBookingEvent(r *http.Request, action, status, detail
 // appointment travels in the metadata so the reader can follow it
 // without a join. No phone is ever written here — the ledger already
 // holds it, and the audit stream must not duplicate PII.
-func (h *BookingHandler) logConsentEvent(r *http.Request, action, consentID, appointmentID, textVersion, facilityID string) {
+func (h *BookingHandler) logConsentEvent(r *http.Request, action, consentID, appointmentID, textVersion, textHash, facilityID string) {
 	if h.audit == nil {
 		return
 	}
@@ -1598,6 +1613,7 @@ func (h *BookingHandler) logConsentEvent(r *http.Request, action, consentID, app
 			"status":         "ok",
 			"appointment_id": appointmentID,
 			"text_version":   textVersion,
+			"text_hash":      textHash,
 		}),
 	})
 }

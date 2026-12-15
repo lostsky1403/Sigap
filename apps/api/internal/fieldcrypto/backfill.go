@@ -228,6 +228,16 @@ func (r *Keyring) Backfill(ctx context.Context, pool *pgxpool.Pool, opts Backfil
 		report.RowsReencrypted += reencrypted
 		report.RowsSkipped += skipped
 	}
+	if opts.Reencrypt {
+		// Rotation must cover external_identifiers too (0027), or
+		// identifiers sealed under the retired kid would be stranded
+		// when that key file is retired for real.
+		n, err := r.reencryptExternalIdentifiers(ctx, pool)
+		if err != nil {
+			return report, err
+		}
+		report.RowsReencrypted += n
+	}
 	return report, nil
 }
 
@@ -386,6 +396,17 @@ type VerifyReport struct {
 	// the deploy on it would brick the upgrade without linking
 	// anything. OK() deliberately ignores it.
 	Identity IdentityCounts
+	// ExternalIdentifiers is the external_identifiers state (Fase 3
+	// slice 4, 0027): counts by system/status, expected all zero
+	// until SATUSEHAT onboarding. The rows themselves ARE blocking
+	// when undecryptable or blind-mismatched (counted in
+	// Undecryptable/BlindMismatch like every sealed field); the
+	// counts alone never block.
+	ExternalIdentifiers ExternalIdentifierCounts
+	// ConsentLegacy is the patient_consents residue (slice 5):
+	// pre-0027 rows with text_hash/expires_at NULL, declared legacy
+	// and never reconstructed. Reported, never blocking.
+	ConsentLegacy ConsentLegacyCounts
 }
 
 // OK reports whether the database is safe to serve with the new API:
@@ -418,6 +439,17 @@ func (r *Keyring) Verify(ctx context.Context, pool *pgxpool.Pool) (VerifyReport,
 		return report, err
 	}
 	report.Identity = identity
+	ext, con, err := countExternalAndConsent(ctx, pool)
+	if err != nil {
+		return report, err
+	}
+	report.ExternalIdentifiers = ext
+	report.ConsentLegacy = con
+	extChecked, err := r.verifyExternalIdentifiers(ctx, pool, &report)
+	if err != nil {
+		return report, err
+	}
+	report.RowsChecked += extChecked
 	for _, ts := range backfillTables {
 		for _, f := range ts.fields {
 			var n int

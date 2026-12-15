@@ -2,7 +2,7 @@ package notification
 
 // Fresh-chain migration tests. The historical 0011 transition tests in
 // migration_transition_test.go deliberately stage only 0001..0011; these tests
-// cover the CURRENT 0001..0026 chain through the real runner, its version-only
+// cover the CURRENT 0001..0027 chain through the real runner, its version-only
 // ledger, checksum recording, ordering and idempotency.
 //
 // Requires DATABASE_URL (a server connection with CREATEDB); skips when unset.
@@ -47,11 +47,11 @@ func sha256File(t *testing.T, path string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// TestFreshMigrationChain_0026 verifies that the real runner applies every
-// migration 0001..0026 exactly once in forward order, records the correct
+// TestFreshMigrationChain_0027 verifies that the real runner applies every
+// migration 0001..0027 exactly once in forward order, records the correct
 // checksum, is idempotent on re-run, and that the previously applied 0001..0011
 // files are byte-for-byte the canonical versions.
-func TestFreshMigrationChain_0026(t *testing.T) {
+func TestFreshMigrationChain_0027(t *testing.T) {
 	pool := migPool(t)
 	ctx := context.Background()
 
@@ -63,8 +63,8 @@ func TestFreshMigrationChain_0026(t *testing.T) {
 	if err != nil {
 		t.Fatalf("discover migrations: %v", err)
 	}
-	if len(migrations) != 26 {
-		t.Fatalf("expected 26 migrations in the chain, got %d", len(migrations))
+	if len(migrations) != 27 {
+		t.Fatalf("expected 27 migrations in the chain, got %d", len(migrations))
 	}
 	for i, m := range migrations {
 		if m.Version != i+1 {
@@ -76,8 +76,8 @@ func TestFreshMigrationChain_0026(t *testing.T) {
 	if err != nil {
 		t.Fatalf("apply full chain: %v", err)
 	}
-	if n != 26 {
-		t.Fatalf("expected 26 newly applied migrations, got %d", n)
+	if n != 27 {
+		t.Fatalf("expected 27 newly applied migrations, got %d", n)
 	}
 
 	var count int
@@ -85,11 +85,11 @@ func TestFreshMigrationChain_0026(t *testing.T) {
 	var outOfOrder int
 	if err := pool.QueryRow(ctx,
 		`SELECT count(*), count(DISTINCT version),
-		        count(*) FILTER (WHERE version < 1 OR version > 26)::int
+		        count(*) FILTER (WHERE version < 1 OR version > 27)::int
 		   FROM schema_migrations`).Scan(&count, &distinct, &outOfOrder); err != nil {
 		t.Fatalf("read ledger: %v", err)
 	}
-	if count != 26 || distinct != 26 || outOfOrder != 0 {
+	if count != 27 || distinct != 27 || outOfOrder != 0 {
 		t.Fatalf("ledger wrong: rows=%d distinct=%d out-of-range=%d", count, distinct, outOfOrder)
 	}
 
@@ -124,8 +124,8 @@ func TestFreshMigrationChain_0026(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&after); err != nil {
 		t.Fatalf("re-read ledger: %v", err)
 	}
-	if after != 26 {
-		t.Fatalf("ledger changed on re-run: %d rows, want 26", after)
+	if after != 27 {
+		t.Fatalf("ledger changed on re-run: %d rows, want 27", after)
 	}
 
 	// Schema compatibility: the objects introduced by 0012..0014 are present,
@@ -327,6 +327,43 @@ func TestFreshMigrationChain_0026(t *testing.T) {
 		`SELECT count(*) FROM pg_indexes
 		  WHERE indexname IN ('idx_appointments_patient_id','idx_medical_records_patient_id','idx_patient_consents_patient_id')`).Scan(&patientIDIdx); err != nil || patientIDIdx != 3 {
 		t.Fatalf("patient_id index probe failed: indexes=%d err=%v (want 3 after 0026)", patientIDIdx, err)
+	}
+	// 0027 adds Fase 3 slices 4+5: external_identifiers (sealed
+	// value + blind, patient FK RESTRICT, partial uniqueness on
+	// system+blind and patient+system) and consent
+	// text_hash/grantee_type/grantee_id/expires_at, all nullable so
+	// legacy rows stay honestly NULL. No permission keys.
+	var extCols, extFK, extUniq, consentNewCols, consentNullable int
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM information_schema.columns
+		  WHERE table_name='external_identifiers'
+		    AND column_name IN ('id','patient_id','system','value_enc','value_blind','verification_status','verified_at','source','created_at','updated_at')`).Scan(&extCols); err != nil || extCols != 10 {
+		t.Fatalf("external_identifiers column probe failed: columns=%d err=%v (want 10 after 0027)", extCols, err)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM pg_constraint c
+		  JOIN pg_class t ON t.oid = c.conrelid
+		  JOIN pg_class rt ON rt.oid = c.confrelid
+		  WHERE c.contype='f' AND c.confdeltype='r'
+		    AND t.relname='external_identifiers' AND rt.relname='patients'`).Scan(&extFK); err != nil || extFK != 1 {
+		t.Fatalf("external_identifiers FK probe failed: fks=%d err=%v (want 1 RESTRICT FK to patients after 0027)", extFK, err)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM pg_indexes
+		  WHERE indexname IN ('uq_external_identifiers_system_blind','uq_external_identifiers_patient_system','idx_external_identifiers_patient_id')`).Scan(&extUniq); err != nil || extUniq != 3 {
+		t.Fatalf("external_identifiers index probe failed: indexes=%d err=%v (want 3 after 0027)", extUniq, err)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM information_schema.columns
+		  WHERE table_name='patient_consents'
+		    AND column_name IN ('text_hash','grantee_type','grantee_id','expires_at')`).Scan(&consentNewCols); err != nil || consentNewCols != 4 {
+		t.Fatalf("consent slice-5 column probe failed: columns=%d err=%v (want 4 after 0027)", consentNewCols, err)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM information_schema.columns
+		  WHERE table_name='patient_consents' AND is_nullable='YES'
+		    AND column_name IN ('text_hash','grantee_type','grantee_id','expires_at')`).Scan(&consentNullable); err != nil || consentNullable != 4 {
+		t.Fatalf("consent slice-5 nullable probe failed: columns=%d err=%v (want 4 nullable after 0027)", consentNullable, err)
 	}
 }
 

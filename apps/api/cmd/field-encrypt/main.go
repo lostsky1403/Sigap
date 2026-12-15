@@ -25,9 +25,13 @@
 //
 //	field-encrypt verify
 //	    Prove the database is safe to serve: zero plaintext remaining,
-//	    every envelope decrypts, every blind index matches its value.
-//	    Also reports the patient_id link state (linked / ambiguous /
-//	    no-match / no-blind per table) without blocking on it.
+//	    every envelope decrypts, every blind index matches its value
+//	    (external_identifiers rows included, 0027). Also reports,
+//	    without blocking: the patient_id link state (linked /
+//	    ambiguous / no-match / no-blind per table), external
+//	    identifier counts by system/status (expected zero until
+//	    SATUSEHAT onboarding), and legacy consent rows whose
+//	    text_hash/expires_at were never recorded (pre-0027).
 //	    Exit 1 when any blocking check fails. Run before starting
 //	    the new API.
 //
@@ -215,6 +219,19 @@ func warnIdentity(stderr io.Writer, c fieldcrypto.IdentityCounts) {
 	}
 }
 
+// printExternalConsentCounts renders slice 4/5 verify state, counts
+// only: external identifiers by system/status and the legacy consent
+// residue. Neither blocks; undecryptable identifier rows already
+// counted into undecryptable/blind_mismatch above.
+func printExternalConsentCounts(stdout io.Writer, report fieldcrypto.VerifyReport) {
+	ext := report.ExternalIdentifiers
+	fmt.Fprintf(stdout, "external_identifiers: total=%d nik=%d ihs_number=%d unverified=%d verified=%d rejected=%d\n",
+		ext.Total, ext.NIK, ext.IHSNumber, ext.Unverified, ext.Verified, ext.Rejected)
+	con := report.ConsentLegacy
+	fmt.Fprintf(stdout, "consents: total=%d with_text_hash=%d legacy_no_text_hash=%d legacy_no_expiry=%d no_grantee=%d expired=%d withdrawn=%d\n",
+		con.Total, con.WithTextHash, con.NoTextHash, con.NoExpiry, con.NoGrantee, con.Expired, con.Withdrawn)
+}
+
 func cmdVerify(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -249,6 +266,10 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 		report.RowsChecked, report.Undecryptable, report.BlindMismatch, report.LegacyNotifyHashes, ring.ActiveKID())
 	printIdentityCounts(stdout, report.Identity)
 	warnIdentity(stderr, report.Identity)
+	printExternalConsentCounts(stdout, report)
+	if report.ConsentLegacy.NoTextHash > 0 {
+		fmt.Fprintf(stderr, "note: %d consent row(s) are legacy (text_hash never recorded, pre-0027); declared legacy, not reconstructed — see docs/operations/field-encryption.md\n", report.ConsentLegacy.NoTextHash)
+	}
 	if report.LegacyNotifyHashes > 0 {
 		fmt.Fprintf(stderr, "warning: %d notification row(s) keep a legacy plain-SHA-256 contact hash (no surviving source); reported, not blocking — see docs/operations/field-encryption.md\n", report.LegacyNotifyHashes)
 	}

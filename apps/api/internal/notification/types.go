@@ -270,4 +270,10 @@ var (
 	// L5.2). A withdrawn consent refuses the send; it is not retried as
 	// a transient failure.
 	ErrConsentWithdrawn = errors.New("notification: consent withdrawn for this appointment")
+	// ErrConsentExpired is returned by Enqueue when the booking consent
+	// for the appointment has lapsed (Fase 3 slice 5: expires_at =
+	// appointment + 30 days on new rows). Like a withdrawal it refuses
+	// the send and is not retried; legacy rows with expires_at NULL
+	// never expire by this gate.
+	ErrConsentExpired = errors.New("notification: consent expired for this appointment")
 )

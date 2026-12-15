@@ -3093,7 +3093,7 @@ func (h *AdminHandler) CreateAppointment(w http.ResponseWriter, r *http.Request)
 	})
 	h.logAppointmentAccess(r, actor, "appointment.created", "ok",
 		fmt.Sprintf("facility=%s service_unit=%s schedule=%s", req.FacilityID, req.ServiceUnitID, req.PractitionerScheduleID), req.FacilityID)
-	h.logAdminConsentEvent(r, actor, "consent.granted", result.ConsentID, result.ID, result.ConsentTextVersion, req.FacilityID)
+	h.logAdminConsentEvent(r, actor, "consent.granted", result.ConsentID, result.ID, result.ConsentTextVersion, result.ConsentTextHash, req.FacilityID)
 }
 
 // ListAppointments handles GET /api/v1/admin/appointments.
@@ -3643,7 +3643,7 @@ func extractAppointmentID(path string) string {
 // but with the admin actor — the audit reader can filter
 // resource_type=consent and see every grant regardless of which path
 // created the appointment.
-func (h *AdminHandler) logAdminConsentEvent(r *http.Request, actor identity.Actor, action, consentID, appointmentID, textVersion, facilityID string) {
+func (h *AdminHandler) logAdminConsentEvent(r *http.Request, actor identity.Actor, action, consentID, appointmentID, textVersion, textHash, facilityID string) {
 	if h.audit == nil {
 		return
 	}
@@ -3659,6 +3659,7 @@ func (h *AdminHandler) logAdminConsentEvent(r *http.Request, actor identity.Acto
 			"status":         "ok",
 			"appointment_id": appointmentID,
 			"text_version":   textVersion,
+			"text_hash":      textHash,
 		}),
 	})
 }
