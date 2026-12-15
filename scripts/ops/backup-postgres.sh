@@ -14,6 +14,16 @@
 #   SIGAP_BACKUP_S3_ENDPOINT, SIGAP_BACKUP_BUCKET, SIGAP_BACKUP_ACCESS_KEY,
 #   SIGAP_BACKUP_SECRET_KEY, SIGAP_BACKUP_S3_REGION
 # Optional: SIGAP_BACKUP_RETENTION_DAYS (default 7; files older are deleted from local dir and, if S3, listed for manual review)
+# Optional: SIGAP_BACKUP_AGE_RECIPIENT (age public recipient, age1...) or
+#   SIGAP_BACKUP_AGE_RECIPIENT_FILE (file with one recipient per line).
+#   Fase 3 slice 2: when set, the dump is age-encrypted client-side
+#   BEFORE it is stored or uploaded, and only sigap-<stamp>.dump.age
+#   (plus its checksum) remains. The private identity never lives on
+#   the backup host — that asymmetry is why age, not a symmetric key
+#   file next to the backups. Optional: SIGAP_BACKUP_AGE_BIN.
+# Optional: SIGAP_BACKUP_REQUIRE_ENCRYPTION=1 — fail instead of writing
+#   a plaintext dump when no age recipient is configured (production
+#   posture once the recipient is installed; see BACKUP_RESTORE.md).
 #
 # Usage (Linux/VPS):
 #   DATABASE_URL="postgresql://sigap:***@postgres:5432/sigap?sslmode=require" \
@@ -32,6 +42,36 @@ DUMP_NAME="sigap-${STAMP}.dump"
 DUMP_TMP="${BACKUP_DIR}/.${DUMP_NAME}.tmp"
 DUMP_FINAL="${BACKUP_DIR}/${DUMP_NAME}"
 CHECKSUM_FINAL="${DUMP_FINAL}.sha256"
+
+# Fase 3 slice 2: client-side encryption decision, made before any
+# dump exists. AGE_RECIPIENT_ARGS is empty only in the legacy
+# plaintext mode, which is loud (and fatal under
+# SIGAP_BACKUP_REQUIRE_ENCRYPTION=1) rather than silent.
+AGE_BIN="${SIGAP_BACKUP_AGE_BIN:-age}"
+AGE_RECIPIENT_ARGS=()
+if [ -n "${SIGAP_BACKUP_AGE_RECIPIENT:-}" ]; then
+  AGE_RECIPIENT_ARGS=(-r "${SIGAP_BACKUP_AGE_RECIPIENT}")
+elif [ -n "${SIGAP_BACKUP_AGE_RECIPIENT_FILE:-}" ]; then
+  if [ ! -r "${SIGAP_BACKUP_AGE_RECIPIENT_FILE}" ]; then
+    printf 'backup: FAIL SIGAP_BACKUP_AGE_RECIPIENT_FILE is not readable: %s\n' "${SIGAP_BACKUP_AGE_RECIPIENT_FILE}" >&2
+    exit 1
+  fi
+  AGE_RECIPIENT_ARGS=(-R "${SIGAP_BACKUP_AGE_RECIPIENT_FILE}")
+fi
+ENCRYPTED="false"
+if [ "${#AGE_RECIPIENT_ARGS[@]}" -gt 0 ]; then
+  if ! command -v "${AGE_BIN}" >/dev/null 2>&1; then
+    printf 'backup: FAIL age recipient configured but age binary not found (%s); refusing to fall back to plaintext\n' "${AGE_BIN}" >&2
+    exit 1
+  fi
+  ENCRYPTED="true"
+  DUMP_NAME="${DUMP_NAME}.age"
+  DUMP_FINAL="${BACKUP_DIR}/${DUMP_NAME}"
+  CHECKSUM_FINAL="${DUMP_FINAL}.sha256"
+elif [ "${SIGAP_BACKUP_REQUIRE_ENCRYPTION:-}" = "1" ]; then
+  printf 'backup: FAIL SIGAP_BACKUP_REQUIRE_ENCRYPTION=1 but no SIGAP_BACKUP_AGE_RECIPIENT(_FILE) configured; refusing plaintext dump\n' >&2
+  exit 1
+fi
 
 mkdir -p "${BACKUP_DIR}"
 
@@ -121,7 +161,10 @@ resolve_pg_tools() {
 
 resolve_pg_tools
 
-log "backup: starting (dir=${BACKUP_DIR}, retention=${RETENTION_DAYS}d, stamp=${STAMP})"
+log "backup: starting (dir=${BACKUP_DIR}, retention=${RETENTION_DAYS}d, stamp=${STAMP}, encrypted=${ENCRYPTED})"
+if [ "${ENCRYPTED}" != "true" ]; then
+  log "backup: WARN no age recipient configured — writing PLAINTEXT dump (legacy mode; set SIGAP_BACKUP_AGE_RECIPIENT and SIGAP_BACKUP_REQUIRE_ENCRYPTION=1, see BACKUP_RESTORE.md)"
+fi
 
 start_ts="$(date +%s)"
 
@@ -146,7 +189,28 @@ if ! "${PG_RESTORE}" --list "${DUMP_TMP}" >/dev/null 2>&1; then
   exit 1
 fi
 
-mv -f "${DUMP_TMP}" "${DUMP_FINAL}"
+if [ "${ENCRYPTED}" = "true" ]; then
+  # Encrypt the validated plaintext dump, then remove the plaintext.
+  # Validation above ran on the plaintext (pg_restore --list) because
+  # the backup host holds no private identity and cannot decrypt —
+  # by design. The age header check below proves the output is an age
+  # file; restore drills prove the identity opens it.
+  ENC_TMP="${BACKUP_DIR}/.${DUMP_NAME}.tmp"
+  if ! "${AGE_BIN}" "${AGE_RECIPIENT_ARGS[@]}" -o "${ENC_TMP}" "${DUMP_TMP}"; then
+    rm -f "${DUMP_TMP}" "${ENC_TMP}"
+    log "backup: FAIL age encryption"
+    exit 1
+  fi
+  if ! head -c 21 "${ENC_TMP}" | grep -q 'age-encryption.org'; then
+    rm -f "${DUMP_TMP}" "${ENC_TMP}"
+    log "backup: FAIL encrypted output is not an age file"
+    exit 1
+  fi
+  rm -f "${DUMP_TMP}"
+  mv -f "${ENC_TMP}" "${DUMP_FINAL}"
+else
+  mv -f "${DUMP_TMP}" "${DUMP_FINAL}"
+fi
 
 # SHA-256 checksum (hex lowercase, no path leak).
 if command -v sha256sum >/dev/null 2>&1; then
@@ -209,10 +273,10 @@ else
   fi
 fi
 
-# Retention: delete local files older than RETENTION_DAYS, only inside BACKUP_DIR and only sigap-*.dump / sigap-*.dump.sha256.
+# Retention: delete local files older than RETENTION_DAYS, only inside BACKUP_DIR and only sigap-*.dump[.age] / their checksums. Legacy plaintext dumps expire under exactly the same rule — enabling encryption does not extend their life.
 if [ "${RETENTION_DAYS}" -gt 0 ] 2>/dev/null; then
   # shellcheck disable=SC2016
-  deleted="$(find "${BACKUP_DIR}" -maxdepth 1 -type f \( -name 'sigap-*.dump' -o -name 'sigap-*.dump.sha256' \) -mtime +"${RETENTION_DAYS}" -print -delete 2>/dev/null | wc -l | tr -d ' ')"
+  deleted="$(find "${BACKUP_DIR}" -maxdepth 1 -type f \( -name 'sigap-*.dump' -o -name 'sigap-*.dump.age' -o -name 'sigap-*.dump.sha256' -o -name 'sigap-*.dump.age.sha256' \) -mtime +"${RETENTION_DAYS}" -print -delete 2>/dev/null | wc -l | tr -d ' ')"
   if [ "${deleted}" != "0" ]; then
     log "backup: retention pruned ${deleted} file(s) older than ${RETENTION_DAYS}d"
   fi

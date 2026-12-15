@@ -80,15 +80,24 @@ func (g *grpcQueueService) Generate(ctx context.Context, input service.GenerateI
 		return service.GenerateResult{}, err
 	}
 	phoneBlind := ring.Blind(fieldcrypto.DomainPhone, canonicalPhone)
+	// Fase 3 slice 2: the medical_records row seals under its own AAD
+	// (medical_records|patient_phone); the blind index is the shared
+	// phone-domain index, identical to the patient row's.
+	medicalPhoneEnc, err := ring.Encrypt("medical_records", "patient_phone", canonicalPhone)
+	if err != nil {
+		return service.GenerateResult{}, err
+	}
 	req := &pb.GenerateQueueRequest{
 		FacilityId:                 input.FacilityID,
 		CheckInExistingAppointment: input.CheckInExistingAppointment,
 		Patient: &pb.PatientInfo{
-			FullName:    input.Patient.FullName,
-			Phone:       input.Patient.Phone,
-			FullNameEnc: &nameEnc,
-			PhoneEnc:    &phoneEnc,
-			PhoneBlind:  &phoneBlind,
+			FullName:          input.Patient.FullName,
+			Phone:             input.Patient.Phone,
+			FullNameEnc:       &nameEnc,
+			PhoneEnc:          &phoneEnc,
+			PhoneBlind:        &phoneBlind,
+			MedicalPhoneEnc:   &medicalPhoneEnc,
+			MedicalPhoneBlind: &phoneBlind,
 		},
 	}
 

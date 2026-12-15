@@ -88,6 +88,8 @@ async fn concurrent_queue_requests_produce_unique_numbers() {
                 full_name_enc: None,
                 phone_enc: None,
                 phone_blind: None,
+                medical_phone_enc: None,
+                medical_phone_blind: None,
                 }),
             };
             let resp =
@@ -199,6 +201,8 @@ async fn first_ticket_of_the_day_is_race_free_from_empty_counter() {
                 full_name_enc: None,
                 phone_enc: None,
                 phone_blind: None,
+                medical_phone_enc: None,
+                medical_phone_blind: None,
                 }),
             };
             sigap_queue_engine::engine::queue::generate_queue_number_tx(&pool, req, TEST_SIGNING_SECRET).await

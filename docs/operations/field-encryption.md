@@ -1,7 +1,8 @@
-# Field-level encryption + blind index — Fase 3 slice 1
+# Field-level encryption + blind index — Fase 3 slices 1–2
 
 Fase 3 of the decentralisation design (§3f): patient-identifying columns
-stop being plaintext. Migration `0024_field_encryption.sql`, package
+stop being plaintext. Migrations `0024_field_encryption.sql` (slice 1)
+and `0025_medical_records_encryption.sql` (slice 2), package
 `apps/api/internal/fieldcrypto/`, operator CLI `apps/api/cmd/field-encrypt`.
 Fase 1 (audit chain) is [audit-chain.md](audit-chain.md); Fase 2 (node
 seal) is [node-seal.md](node-seal.md). This slice is the foundation the
@@ -23,9 +24,15 @@ phone-number space is a dictionary attack waiting to happen.
 longer reveals these fields. The running API still decrypts for
 authorised operators and for the citizen flows that need the values;
 this is protection at rest, not end-to-end encryption, and it does not
-cover `medical_records.patient_phone` or notification hashes (slice 2),
-`app_users` identity (later slice), or transport encryption (slice 6).
-NIK is still not collected anywhere.
+cover `app_users` identity (later slice) or transport encryption
+(slice 6). Slice 2 closed the two slice-1 exclusions —
+`medical_records.patient_phone` is sealed and notification contact
+hashes are keyed — with one honest residue: legacy notification rows
+whose source contact no longer exists keep a plain-SHA-256 hash until
+deleted (below). Backups are additionally age-encrypted client-side
+(slice 2, [BACKUP_RESTORE.md](BACKUP_RESTORE.md) §5), so a stolen
+backup needs both the age identity and the field key. NIK is still not
+collected anywhere.
 
 ## What is encrypted, what is not
 
@@ -34,6 +41,8 @@ NIK is still not collected anywhere.
 | `patients` | `full_name`, `phone` (blind), `gender`, `date_of_birth` | `id`, `created_at` — routing/audit shape, no identity |
 | `appointments` | `patient_display_name`, `patient_phone` (blind), `checkin_code` (blind, folded), `notes` | `facility_id`, `service_unit_id`, schedule/practitioner/account ids, `appointment_time`, `status`, check-in/completion timestamps, `queue_ticket_id` — operational lifecycle every queue/availability query needs; they carry no patient identity on their own |
 | `patient_consents` | `patient_phone` (blind) | `appointment_id`, `purpose`, `text_version`, `granted_at`, `withdrawn_at`, `withdrawn_via` — the ledger's evidentiary shape (hash of the consent text itself is slice 5) |
+| `medical_records` | `patient_phone` (blind, shared `phone` domain) | `facility_id`, `queue_number`, `formatted_number` (the public queue label), `visit_time`, `signature` — already an HMAC keyed by `SIGAP_SIGNING_SECRET` in the engine, not a plain hash, so it does not leak the phone |
+| `notification_outbox` | `recipient_contact_hash` is now HMAC under the notify subkey, `recipient_contact_hash_kid` names the key generation | `recipient_contact_masked` (display mask), subject/body (digit-denial checked), status/timestamps — operational shape. NULL kid = legacy plain-SHA-256 row (below) |
 
 Notes are sealed even though they look operational: citizens type
 anything into them, including symptoms and family details.
@@ -56,12 +65,13 @@ SIGAP-FIELD-KEY-V1
 <base64 standard encoding of the 32 bytes>
 ```
 
-Three subkeys are derived with HMAC-SHA256 domain labels, so the
+Four subkeys are derived with HMAC-SHA256 domain labels, so the
 blind-index key is never the encryption key and the kid reveals
 nothing about either:
 
 - encryption key = `HMAC-SHA256(master, "sigap.fieldcrypto.enc.v1")`
 - blind key = `HMAC-SHA256(master, "sigap.fieldcrypto.blind.v1")`
+- notify key = `HMAC-SHA256(master, "sigap.fieldcrypto.notify.v1")` (slice 2)
 - `kid` = first 32 hex chars of `HMAC-SHA256(master, "sigap.fieldcrypto.kid.v1")`
 
 Envelope (stored in `*_enc` columns):
@@ -84,7 +94,25 @@ Domains: `phone` (value = canonical +62 form), `checkin_code` (value =
 folded code: upper-case, `0→O`, `1→I` — the same fold the plaintext
 lookup used, so confusable spellings share an index and the caller
 decrypts candidates and resolves exact-then-folded, ambiguity failing
-closed exactly as before).
+closed exactly as before). `medical_records.patient_phone_blind` uses
+the same `phone` domain as `patients.phone_blind`, so visit-history
+lookup by phone matches across tables; its envelope still seals under
+its own AAD (`medical_records|patient_phone`), so a patients envelope
+cannot be replayed into it.
+
+Notification contact hash (slice 2), stored as 32 raw bytes in
+`recipient_contact_hash` with the kid beside it:
+
+```
+HMAC-SHA256(notify key, "sigap.notify.v1|" + normalised contact)
+```
+
+Normalisation is `notification.normaliseForHash` (local subscriber
+digits for phones, lower-cased email) — unchanged from the plain
+SHA-256 it replaces, so dedup semantics survive; only the keying
+changed. The notify subkey is separate from the blind subkey, so a
+contact hash can never be confused with a blind index of the same
+number. `TestEnvelope_Vector` also pins this hash byte-for-byte.
 
 `TestEnvelope_Vector` in `fieldcrypto_test.go` pins kid, envelope and
 both blind indexes byte-for-byte against a published test key derived
@@ -184,6 +212,24 @@ sealed column, every envelope decrypts under the configured ring, and
 every blind index matches its decrypted value (a retired-kid index
 passes; a wrong one does not). Exit 1 means do not start the new API.
 
+Slice 2 adds the legacy notification-hash rehash to `backfill`: rows
+with `recipient_contact_hash_kid IS NULL` (plain SHA-256) are upgraded
+only where the source provably survives — a patient row linked to an
+appointment whose sealed phone decrypts and whose legacy hash equals
+the stored hash. The raw contact was never stored, so rows without
+that proof (staff email, unlinked, mismatched) cannot be rehashed by
+any tool: backfill counts them (`notify_legacy_remaining`), `verify`
+reports them (`legacy_notify_hashes`) without blocking the deploy —
+blocking would brick the upgrade without making those rows safer —
+and they stay guessable from a dump until the rows are deleted.
+Deleting or ageing out old outbox rows is the only way that count
+reaches zero; that retention decision is the operator's, recorded
+here so the residue is a choice, not a surprise. Rotation does not
+rewrite keyed contact hashes (the contact is not stored to recompute
+from, except via the same appointment proof); the kid column records
+which generation produced each hash, and nothing queries by hash, so
+a retired-kid hash is inert — still unguessable without that key.
+
 ## Deploy order for 0024 (next deploy, not this PR)
 
 Order is load-bearing. The new API writes sealed-only rows the old API
@@ -213,13 +259,58 @@ sealed rows. Rollback then means restore the `aj` backup (and accept
 losing bookings made after it), or fix forward. Decide with that on
 the table, not after.
 
+## Deploy order for 0025 (slice 2, next deploy)
+
+Same shape as 0024, plus the backup key. The field key already exists
+from slice 1; the age backup identity is new.
+
+1. Backup first (next suffix in sequence: `ak`), database and the
+   pre-deploy state, as for any deploy.
+2. Operator creates the age backup identity by/with the owner
+   (`age-keygen` on the owner's machine, never through chat), stores
+   the private identity off-host (password manager / offline copy),
+   and installs only the public recipient on the VPS:
+   `SIGAP_BACKUP_AGE_RECIPIENT` + `SIGAP_BACKUP_REQUIRE_ENCRYPTION=1`
+   in `/etc/sigap/backup.env`, `age` binary present. Run one backup
+   and one restore drill into a scratch database before proceeding —
+   the drill is the proof the identity copy works. **Lost age
+   identity = unreadable backups**, no recovery path.
+3. Migrator one-off (schema 24 → 25). The old API/engine keep running
+   against the widened schema; nothing they write is refused.
+4. Stop the old API + engine (or drain bookings), run
+   `field-encrypt backfill` (seals `medical_records`, rehashes
+   provable legacy notification hashes), then `field-encrypt verify`
+   — exit 0 with zero plaintext before proceeding. Record
+   `notify_legacy_remaining` / `legacy_notify_hashes` in the ops log;
+   that residue is expected, not a failure.
+5. Start the new API + engine build. Smoke test: book a synthetic
+   appointment, check in by code, confirm the new `medical_records`
+   row carries `patient_phone_enc`/`patient_phone_blind` and NULL
+   plaintext, and the confirmation outbox row carries a non-NULL
+   `recipient_contact_hash_kid`.
+6. Confirm the next scheduled backup lands as `.dump.age` (local +
+   R2). Legacy plaintext backups expire under the existing 14-day
+   retention; until the last one ages out they are still patient
+   data — do not extend their life, and do not delete them early
+   without an owner decision (they are the pre-0025 rollback path).
+
+**Rollback, honestly:** before step 4, rollback is the old build
+against the widened schema. After backfill has nulled
+`medical_records.patient_phone`, the old engine build cannot write
+history rows the new schema accepts as sealed and the old API writes
+guessable notification hashes again — rollback then means restore
+the `ak` backup (accepting loss of bookings after it) or fix
+forward. Restoring `ak` itself needs the age identity if that backup
+was taken encrypted.
+
 ## Fase 3 slice plan
 
-1. **This slice:** field-encryption foundation + blind index
+1. **Done (slice 1):** field-encryption foundation + blind index
    (patients / appointments / patient_consents), backfill + verify
    CLI, rotation.
-2. `medical_records` sealing + keyed notification hashes + encrypted
-   backups (client-side, before they leave the host).
+2. **This slice:** `medical_records` sealing + keyed notification
+   hashes + encrypted backups (age, client-side, before they leave
+   the host).
 3. Patient identity unification (the three representations: patients
    by-phone, inline appointments, app_users account link).
 4. `external_identifiers` table, empty until SATUSEHAT onboarding

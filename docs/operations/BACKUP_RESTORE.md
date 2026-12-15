@@ -23,12 +23,14 @@
 
 ## 4. Retention
 
-- `SIGAP_BACKUP_RETENTION_DAYS` (default 7). Pruner deletes only `sigap-*.dump` / `sigap-*.dump.sha256` in `SIGAP_BACKUP_DIR` older than N days. Safe namespace, no broad wildcard.
+- `SIGAP_BACKUP_RETENTION_DAYS` (default 7 in the script; production runs 14). Pruner deletes only `sigap-*.dump` / `sigap-*.dump.age` and their `.sha256` checksums in `SIGAP_BACKUP_DIR` older than N days. Safe namespace, no broad wildcard. Legacy plaintext dumps expire under exactly the same rule — enabling encryption (below) does not extend their life, so the last plaintext backup disappears one retention window after the first encrypted one. Until then, plaintext backups still exist and must be treated as patient data.
 
 ## 5. Encryption
 
 - **In transit:** TLS for DB (`DATABASE_URL` `sslmode=require` in compose) and for S3 upload.
-- **At rest (off-host):** S3 server-side encryption (bucket default, e.g., AES-256/SSE-S3 or KMS) if the provider offers it. If the chosen provider does not guarantee at-rest encryption, add client-side `age`/`gpg` encryption before upload (not pre-implemented; documented here).
+- **At rest (off-host):** S3 server-side encryption (bucket default, e.g., AES-256/SSE-S3 or KMS) if the provider offers it.
+- **Client-side (Fase 3 slice 2, implemented):** `backup-postgres.sh` age-encrypts the dump before it is stored or uploaded when `SIGAP_BACKUP_AGE_RECIPIENT` (public `age1...` recipient) or `SIGAP_BACKUP_AGE_RECIPIENT_FILE` is set, producing `sigap-<stamp>.dump.age` + checksum; the plaintext temp file is removed and never renamed into place. `SIGAP_BACKUP_REQUIRE_ENCRYPTION=1` makes a missing recipient a hard failure instead of a plaintext dump — production sets both. `restore-postgres.sh` decrypts `.dump.age` with `SIGAP_BACKUP_AGE_IDENTITY_FILE` into a mode-0600 temp file removed on exit; a wrong identity fails before the destination is touched. Plaintext `.dump` restore keeps working for legacy backups until they expire (§4).
+- **Why age, not the field-key file pattern:** age is asymmetric — the backup host holds only the public recipient, so stealing the host (or the R2 bucket) yields ciphertext nobody there can open. A symmetric key file on the same host would travel with the backups it protects. The private identity is created by/with the owner (`age-keygen`), kept off the backup host (password manager / offline copy), and never passes through chat, tickets, or this repo. **Lost identity = unreadable backups**, with no recovery path; the restore drill is what proves the identity copy works, so drill after every identity change. This key is separate from the field-encryption key and the node-seal key.
 - No custom crypto, no keys in code or logs.
 
 ## 6. Recovery Objectives

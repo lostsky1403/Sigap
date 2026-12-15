@@ -88,9 +88,10 @@ var ErrNoKey = errors.New("fieldcrypto: no field key configured (set SIGAP_FIELD
 // key is one generation of master key material, reduced to its derived
 // subkeys. The master itself is not retained.
 type key struct {
-	kid      string
-	encKey   []byte
-	blindKey []byte
+	kid       string
+	encKey    []byte
+	blindKey  []byte
+	notifyKey []byte
 }
 
 func derive(master []byte, label string) []byte {
@@ -105,9 +106,10 @@ func newKey(master []byte) (*key, error) {
 	}
 	kidSum := derive(master, "sigap.fieldcrypto.kid.v1")
 	return &key{
-		kid:      hex.EncodeToString(kidSum)[:32],
-		encKey:   derive(master, "sigap.fieldcrypto.enc.v1"),
-		blindKey: derive(master, "sigap.fieldcrypto.blind.v1"),
+		kid:       hex.EncodeToString(kidSum)[:32],
+		encKey:    derive(master, "sigap.fieldcrypto.enc.v1"),
+		blindKey:  derive(master, "sigap.fieldcrypto.blind.v1"),
+		notifyKey: derive(master, "sigap.fieldcrypto.notify.v1"),
 	}, nil
 }
 
@@ -251,6 +253,22 @@ func (k *key) blind(domain, normalised string) string {
 	mac := hmac.New(sha256.New, k.blindKey)
 	mac.Write([]byte("sigap.blind.v1|" + domain + "|" + normalised))
 	return BlindPrefix + ":" + k.kid + ":" + hex.EncodeToString(mac.Sum(nil))
+}
+
+// ContactHash returns the keyed hash stored in
+// notification_outbox.recipient_contact_hash (Fase 3 slice 2) plus the
+// kid of the key that produced it. It replaces the plain SHA-256 of the
+// normalised contact, which anyone holding a dump could dictionary-
+// attack over the small Indonesian phone-number space. The hash runs
+// under a dedicated notify subkey — never the encryption or blind
+// subkey — over a domain-labelled normalised value, so a contact hash
+// can never be confused with a blind index of the same number.
+// Normalisation is the caller's job (notification.normaliseForHash) and
+// is part of the contract, exactly as for Blind.
+func (r *Keyring) ContactHash(normalised string) (hash []byte, kid string) {
+	mac := hmac.New(sha256.New, r.active.notifyKey)
+	mac.Write([]byte("sigap.notify.v1|" + normalised))
+	return mac.Sum(nil), r.active.kid
 }
 
 // FoldCheckinCode canonicalises a check-in code for blind indexing:

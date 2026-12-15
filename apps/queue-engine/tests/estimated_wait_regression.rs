@@ -104,6 +104,8 @@ async fn generate(
         full_name_enc: None,
         phone_enc: None,
         phone_blind: None,
+        medical_phone_enc: None,
+        medical_phone_blind: None,
         }),
     };
     sigap_queue_engine::engine::queue::generate_queue_number_tx(pool, req, TEST_SIGNING_SECRET)

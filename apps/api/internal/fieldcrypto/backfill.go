@@ -8,8 +8,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Backfill seals legacy plaintext rows in patients, appointments and
-// patient_consents, then nulls the plaintext — in that order, per row,
+// Backfill seals legacy plaintext rows in patients, appointments,
+// medical_records and patient_consents, then nulls the plaintext — in that order, per row,
 // and only after the ciphertext has been decrypted back and compared
 // with the plaintext it replaces. The properties an operator relies on
 // during the deploy window:
@@ -39,11 +39,12 @@ type BackfillOptions struct {
 
 // BackfillReport counts what a run did. Safe to print and log.
 type BackfillReport struct {
-	PatientsSealed     int
-	AppointmentsSealed int
-	ConsentsSealed     int
-	RowsReencrypted    int
-	RowsSkipped        int // concurrent change won the row; re-run picks it up
+	PatientsSealed       int
+	AppointmentsSealed   int
+	ConsentsSealed       int
+	MedicalRecordsSealed int
+	RowsReencrypted      int
+	RowsSkipped          int // concurrent change won the row; re-run picks it up
 }
 
 // NormalizePhoneID canonicalises an Indonesian phone number to E.164
@@ -187,6 +188,13 @@ var backfillTables = []tableSpec{
 		needsWork: "patient_display_name IS NOT NULL OR patient_phone IS NOT NULL OR checkin_code IS NOT NULL OR notes IS NOT NULL OR patient_phone_blind IS NULL OR checkin_code_blind IS NULL",
 	},
 	{
+		table: "medical_records",
+		fields: []fieldSpec{
+			{table: "medical_records", column: "patient_phone", plainCol: "patient_phone", encCol: "patient_phone_enc", blindCol: "patient_phone_blind", blindKind: DomainPhone},
+		},
+		needsWork: "patient_phone IS NOT NULL OR patient_phone_blind IS NULL",
+	},
+	{
 		table: "patient_consents",
 		fields: []fieldSpec{
 			{table: "patient_consents", column: "patient_phone", plainCol: "patient_phone", encCol: "patient_phone_enc", blindCol: "patient_phone_blind", blindKind: DomainPhone},
@@ -195,7 +203,7 @@ var backfillTables = []tableSpec{
 	},
 }
 
-// Backfill runs the seal-and-null pass over the three tables.
+// Backfill runs the seal-and-null pass over the four tables.
 func (r *Keyring) Backfill(ctx context.Context, pool *pgxpool.Pool, opts BackfillOptions) (BackfillReport, error) {
 	var report BackfillReport
 	batch := opts.BatchSize
@@ -214,6 +222,8 @@ func (r *Keyring) Backfill(ctx context.Context, pool *pgxpool.Pool, opts Backfil
 			report.AppointmentsSealed = sealed
 		case "patient_consents":
 			report.ConsentsSealed = sealed
+		case "medical_records":
+			report.MedicalRecordsSealed = sealed
 		}
 		report.RowsReencrypted += reencrypted
 		report.RowsSkipped += skipped
@@ -359,6 +369,15 @@ type VerifyReport struct {
 	Undecryptable      int            // envelopes that fail to open
 	BlindMismatch      int            // blind index not among candidates for its value
 	RowsChecked        int
+	// LegacyNotifyHashes counts notification_outbox rows whose contact
+	// hash is still plain SHA-256 (recipient_contact_hash_kid IS NULL,
+	// Fase 3 slice 2). Reported, never blocking: the raw contact was
+	// never stored, so a row without a surviving source cannot be
+	// rehashed by any tool — blocking the deploy on it would brick the
+	// upgrade without making those rows safer. The count is the honest
+	// residual exposure; it only falls when rows are rehashed from a
+	// source or deleted.
+	LegacyNotifyHashes int
 }
 
 // OK reports whether the database is safe to serve with the new API:
@@ -381,6 +400,11 @@ func (v VerifyReport) OK() bool {
 // index passes, a wrong one does not).
 func (r *Keyring) Verify(ctx context.Context, pool *pgxpool.Pool) (VerifyReport, error) {
 	report := VerifyReport{PlaintextRemaining: map[string]int{}}
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM notification_outbox WHERE recipient_contact_hash_kid IS NULL`,
+	).Scan(&report.LegacyNotifyHashes); err != nil {
+		return report, fmt.Errorf("fieldcrypto: verify legacy notify hash count: %w", err)
+	}
 	for _, ts := range backfillTables {
 		for _, f := range ts.fields {
 			var n int

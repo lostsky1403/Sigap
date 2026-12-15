@@ -13,6 +13,12 @@
 #     --allow-destructive               # allow restore into the same DB name as source (dangerous)
 #
 # Required: SIGAP_RESTORE_DATABASE_URL
+# Encrypted dumps (Fase 3 slice 2): a sigap-*.dump.age file is decrypted
+#   with SIGAP_BACKUP_AGE_IDENTITY_FILE (age private identity, mode 0600,
+#   held by the operator — never stored on the backup host) into a
+#   mode-0600 temp file that is removed when the restore ends, success
+#   or failure. Optional: SIGAP_BACKUP_AGE_BIN. A plaintext .dump keeps
+#   working for legacy backups until they expire under retention.
 # Optional: PG_RESTORE_BIN (explicit pg_restore binary; e.g. /usr/lib/postgresql/16/bin/pg_restore)
 # Optional: PG_DUMP_BIN (explicit pg_dump binary; used only for version reporting)
 # Optional: --dump PATH (if omitted, uses most recent sigap-*.dump in SIGAP_BACKUP_DIR)
@@ -44,7 +50,7 @@ BACKUP_DIR="${SIGAP_BACKUP_DIR:-./backups/sigap}"
 
 if [ -z "${DUMP}" ]; then
   # shellcheck disable=SC2012
-  DUMP="$(ls -1t "${BACKUP_DIR}"/sigap-*.dump 2>/dev/null | head -n 1 || true)"
+  DUMP="$(ls -1t "${BACKUP_DIR}"/sigap-*.dump "${BACKUP_DIR}"/sigap-*.dump.age 2>/dev/null | head -n 1 || true)"
   if [ -z "${DUMP}" ]; then
     echo "FAIL: no dump found in ${BACKUP_DIR} and --dump not given" >&2
     exit 1
@@ -127,6 +133,44 @@ if [ -z "${restore_major}" ]; then
   exit 1
 fi
 log "restore: tool pg_restore=${PG_RESTORE} (major ${restore_major})"
+
+# Fase 3 slice 2: decrypt an age-encrypted dump to a private temp file.
+# The checksum above verified the ciphertext as stored; decryption with
+# the operator-held identity is what proves the backup is readable.
+# Wrong/missing identity fails here, before anything touches the
+# destination database.
+PLAIN_TMP=""
+cleanup_plain_tmp() {
+  if [ -n "${PLAIN_TMP}" ] && [ -f "${PLAIN_TMP}" ]; then
+    rm -f "${PLAIN_TMP}"
+  fi
+}
+trap cleanup_plain_tmp EXIT
+case "${DUMP}" in
+  *.age)
+    AGE_BIN="${SIGAP_BACKUP_AGE_BIN:-age}"
+    if [ -z "${SIGAP_BACKUP_AGE_IDENTITY_FILE:-}" ]; then
+      echo "FAIL: ${DUMP} is age-encrypted; set SIGAP_BACKUP_AGE_IDENTITY_FILE to the operator-held identity file" >&2
+      exit 1
+    fi
+    if [ ! -r "${SIGAP_BACKUP_AGE_IDENTITY_FILE}" ]; then
+      echo "FAIL: SIGAP_BACKUP_AGE_IDENTITY_FILE is not readable: ${SIGAP_BACKUP_AGE_IDENTITY_FILE}" >&2
+      exit 1
+    fi
+    if ! command -v "${AGE_BIN}" >/dev/null 2>&1; then
+      echo "FAIL: age binary not found (${AGE_BIN})" >&2
+      exit 1
+    fi
+    PLAIN_TMP="$(mktemp "${TMPDIR:-/tmp}/sigap-restore-plain.XXXXXX")"
+    chmod 600 "${PLAIN_TMP}"
+    if ! "${AGE_BIN}" -d -i "${SIGAP_BACKUP_AGE_IDENTITY_FILE}" -o "${PLAIN_TMP}" "${DUMP}"; then
+      echo "FAIL: age decryption failed for ${DUMP} (wrong identity or corrupt ciphertext)" >&2
+      exit 1
+    fi
+    log "restore: decrypted age dump to private temp file (identity not logged)"
+    DUMP="${PLAIN_TMP}"
+    ;;
+esac
 
 log "restore: starting dump=${DUMP} allow-destructive=${ALLOW_DESTRUCTIVE} (destination hidden)"
 

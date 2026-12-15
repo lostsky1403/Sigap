@@ -329,21 +329,65 @@ pub async fn generate_queue_number_tx(
     // 5. Insert the medical record (Health Wallet) with the HMAC
     // record-integrity checksum. The checksum proves the row was written
     // by this server; it is not a tamper-proof proof for third parties.
-    sqlx::query(
-        r#"
-        INSERT INTO medical_records (patient_phone, facility_id, queue_number, formatted_number, signature, visit_time)
-        VALUES ($1, $2, $3, $4, $5, $6)
-        "#
-    )
-    .bind(&phone)
-    .bind(facility_id)
-    .bind(next_number)
-    .bind(formatted.clone())
-    .bind(&signature)
-    .bind(visit_time)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| Status::internal(format!("insert medical record gagal: {}", e)))?;
+    //
+    // Fase 3 slice 2: when the Go API sends the sealed medical phone
+    // (medical_phone_enc / medical_phone_blind), the engine stores it
+    // opaque and writes NO plaintext patient_phone — the same posture
+    // as the patient upsert above. A partial pair is refused. Without
+    // the sealed form (direct gRPC caller, pre-slice Go build) the
+    // legacy plaintext insert runs unchanged; the operator backfill
+    // seals those rows.
+    let medical_sealed = (
+        patient.and_then(|p| p.medical_phone_enc.as_deref()),
+        patient.and_then(|p| p.medical_phone_blind.as_deref()),
+    );
+    match medical_sealed {
+        (Some(phone_enc), Some(phone_blind)) => {
+            if !phone_enc.starts_with("sigap-fc1.") || !phone_blind.starts_with("v1:") {
+                return Err(Status::invalid_argument(
+                    "format enkripsi rekam medis tidak valid",
+                ));
+            }
+            sqlx::query(
+                r#"
+                INSERT INTO medical_records (patient_phone_enc, patient_phone_blind, facility_id, queue_number, formatted_number, signature, visit_time)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
+                "#,
+            )
+            .bind(phone_enc)
+            .bind(phone_blind)
+            .bind(facility_id)
+            .bind(next_number)
+            .bind(formatted.clone())
+            .bind(&signature)
+            .bind(visit_time)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| Status::internal(format!("insert medical record gagal: {}", e)))?;
+        }
+        (None, None) => {
+            sqlx::query(
+                r#"
+                INSERT INTO medical_records (patient_phone, facility_id, queue_number, formatted_number, signature, visit_time)
+                VALUES ($1, $2, $3, $4, $5, $6)
+                "#,
+            )
+            .bind(&phone)
+            .bind(facility_id)
+            .bind(next_number)
+            .bind(formatted.clone())
+            .bind(&signature)
+            .bind(visit_time)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| Status::internal(format!("insert medical record gagal: {}", e)))?;
+        }
+        _ => {
+            return Err(Status::invalid_argument(
+                "bentuk tersegel rekam medis tidak lengkap (medical_phone_enc, medical_phone_blind wajib bersama)",
+            ));
+        }
+    }
 
     // Commit
     tx.commit()

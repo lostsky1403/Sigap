@@ -99,6 +99,14 @@ func seedLegacyRows(t *testing.T, pool *pgxpool.Pool) (patientID, appointmentID 
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Legacy medical record (slice 2): plaintext phone link, keyed HMAC
+	// signature as the engine writes it.
+	_, err = pool.Exec(ctx, `
+		INSERT INTO medical_records (patient_phone, facility_id, queue_number, formatted_number, signature)
+		VALUES ('+6281234567890', $1, 7, 'UJI-0007', 'deadbeef')`, facilityID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return patientID, appointmentID
 }
 
@@ -126,8 +134,8 @@ func TestBackfill_SealsNullsIdempotentAndVerifies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.PatientsSealed != 1 || report.AppointmentsSealed != 1 || report.ConsentsSealed != 1 {
-		t.Fatalf("backfill report = %+v, want 1/1/1", report)
+	if report.PatientsSealed != 1 || report.AppointmentsSealed != 1 || report.ConsentsSealed != 1 || report.MedicalRecordsSealed != 1 {
+		t.Fatalf("backfill report = %+v, want 1/1/1/1", report)
 	}
 
 	// Plaintext is gone everywhere; ciphertext decrypts to the original.
@@ -171,6 +179,30 @@ func TestBackfill_SealsNullsIdempotentAndVerifies(t *testing.T) {
 		t.Fatalf("checkin blind = %s", *codeBlind)
 	}
 
+	// Medical record: plaintext phone nulled, envelope decrypts under
+	// the medical_records AAD (and NOT under the patients AAD), blind
+	// index in the shared phone domain so history lookup matches the
+	// patient row's blind index.
+	var mrPlain, mrEnc, mrBlind *string
+	err = pool.QueryRow(ctx, `
+		SELECT patient_phone, patient_phone_enc, patient_phone_blind
+		FROM medical_records`).Scan(&mrPlain, &mrEnc, &mrBlind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mrPlain != nil {
+		t.Fatal("medical record plaintext phone not nulled after backfill")
+	}
+	if got, err := ringA.Decrypt("medical_records", "patient_phone", *mrEnc); err != nil || got != "+6281234567890" {
+		t.Fatalf("decrypt medical phone = %q, %v", got, err)
+	}
+	if _, err := ringA.Decrypt("patients", "phone", *mrEnc); err == nil {
+		t.Fatal("medical envelope decrypted under patients AAD; column binding broken")
+	}
+	if *mrBlind != ringA.Blind(DomainPhone, "+6281234567890") {
+		t.Fatalf("medical blind = %s, want canonical phone blind", *mrBlind)
+	}
+
 	after, err := ringA.Verify(ctx, pool)
 	if err != nil {
 		t.Fatal(err)
@@ -184,7 +216,7 @@ func TestBackfill_SealsNullsIdempotentAndVerifies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.PatientsSealed != 0 || again.AppointmentsSealed != 0 || again.ConsentsSealed != 0 {
+	if again.PatientsSealed != 0 || again.AppointmentsSealed != 0 || again.ConsentsSealed != 0 || again.MedicalRecordsSealed != 0 {
 		t.Fatalf("second backfill = %+v, want all zero", again)
 	}
 

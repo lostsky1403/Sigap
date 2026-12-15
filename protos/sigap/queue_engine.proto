@@ -44,6 +44,14 @@ message PatientInfo {
   optional string full_name_enc = 5;
   optional string phone_enc = 6;
   optional string phone_blind = 7;
+  // Fase 3 slice 2: the medical_records visit row gets its own sealed
+  // phone (AAD medical_records|patient_phone, so the patients envelope
+  // cannot be replayed into it) plus the same phone blind index. When
+  // present the engine writes NO plaintext patient_phone; a partial
+  // pair is refused. Absent (pre-slice caller) keeps the legacy
+  // plaintext insert, which the operator backfill then seals.
+  optional string medical_phone_enc = 8;
+  optional string medical_phone_blind = 9;
 }
 
 message GenerateQueueResponse {

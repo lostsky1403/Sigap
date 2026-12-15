@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"strings"
 	"testing"
+
+	"github.com/sigap/sigap/apps/api/internal/fieldcrypto"
 )
 
 func TestMaskPhone_KnownFormats(t *testing.T) {
@@ -78,9 +80,36 @@ func TestMaskEmail_Malformed(t *testing.T) {
 	}
 }
 
+func testRing(t *testing.T) *fieldcrypto.Keyring {
+	t.Helper()
+	master, err := fieldcrypto.GenerateMasterKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ring, err := fieldcrypto.NewKeyring(master)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ring
+}
+
 func TestHashContact_Deterministic(t *testing.T) {
-	a := HashContact("+6281234567890")
-	b := HashContact("+6281234567890")
+	ring := testRing(t)
+	a, kidA := KeyedHashContact(ring, "+6281234567890")
+	b, kidB := KeyedHashContact(ring, "+6281234567890")
+	if kidA != ring.ActiveKID() || kidB != kidA {
+		t.Errorf("kid = %q/%q, want active kid %q", kidA, kidB, ring.ActiveKID())
+	}
+	// The keyed hash must NOT equal the legacy plain SHA-256: equality
+	// would mean the dictionary-attackable form is still being stored.
+	if hex.EncodeToString(a) == hex.EncodeToString(legacyHashContact("+6281234567890")) {
+		t.Errorf("keyed hash equals legacy plain SHA-256")
+	}
+	// A different key produces a different hash for the same contact.
+	other, _ := KeyedHashContact(testRing(t), "+6281234567890")
+	if hex.EncodeToString(a) == hex.EncodeToString(other) {
+		t.Errorf("hash does not depend on the key")
+	}
 	if hex.EncodeToString(a) != hex.EncodeToString(b) {
 		t.Errorf("HashContact is not deterministic: %x vs %x", a, b)
 	}
@@ -98,9 +127,12 @@ func TestHashContact_NormalisesEquivalents(t *testing.T) {
 		"+62-812-3456-7890",
 		"  +62 812 3456 7890  ",
 	}
-	first := hex.EncodeToString(HashContact(raw[0]))
+	ring := testRing(t)
+	firstHash, _ := KeyedHashContact(ring, raw[0])
+	first := hex.EncodeToString(firstHash)
 	for _, r := range raw[1:] {
-		got := hex.EncodeToString(HashContact(r))
+		h, _ := KeyedHashContact(ring, r)
+		got := hex.EncodeToString(h)
 		if got != first {
 			t.Errorf("HashContact(%q) = %s, want %s (canonical)", r, got, first)
 		}
@@ -108,16 +140,20 @@ func TestHashContact_NormalisesEquivalents(t *testing.T) {
 }
 
 func TestHashContact_EmailIsLowercased(t *testing.T) {
-	a := hex.EncodeToString(HashContact("Alice@example.com"))
-	b := hex.EncodeToString(HashContact("alice@example.com"))
+	ring := testRing(t)
+	ha, _ := KeyedHashContact(ring, "Alice@example.com")
+	hb, _ := KeyedHashContact(ring, "alice@example.com")
+	a := hex.EncodeToString(ha)
+	b := hex.EncodeToString(hb)
 	if a != b {
 		t.Errorf("HashContact does not normalise email case: %s vs %s", a, b)
 	}
 }
 
 func TestHashContact_DistinctInputsDiffer(t *testing.T) {
-	a := HashContact("+6281234567890")
-	b := HashContact("+6281234567891")
+	ring := testRing(t)
+	a, _ := KeyedHashContact(ring, "+6281234567890")
+	b, _ := KeyedHashContact(ring, "+6281234567891")
 	if hex.EncodeToString(a) == hex.EncodeToString(b) {
 		t.Errorf("HashContact collision for distinct inputs")
 	}
