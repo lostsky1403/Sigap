@@ -25,7 +25,22 @@ import { apiBase } from './auth';
  */
 export function resolveApiBase(): { base: string } | { unavailable: Response } {
 	try {
-		return { base: apiBase() };
+		const base = apiBase();
+		// Internal TLS (Fase 3 slice 6): outside local the web -> api hop
+		// carries patient data and session headers, so a plaintext http://
+		// upstream is a misconfiguration, not a mode. Refuse it the same
+		// way an unset upstream is refused (503 + precise server log)
+		// instead of silently sending patient data in cleartext. The api
+		// leaf chains to the internal CA, trusted via NODE_EXTRA_CA_CERTS
+		// (docs/operations/internal-tls.md); a wrong CA fails the fetch.
+		const env = (process.env.SIGAP_ENV || '').trim().toLowerCase();
+		if (env !== '' && env !== 'local' && !base.startsWith('https://')) {
+			throw new Error(
+				`SIGAP_API_INTERNAL must be https:// outside local (SIGAP_ENV=${env}); ` +
+					'refusing plaintext web -> api transport for patient data.'
+			);
+		}
+		return { base };
 	} catch (cause) {
 		console.error(
 			'[sigap] upstream API is not configured; refusing to guess a host.',

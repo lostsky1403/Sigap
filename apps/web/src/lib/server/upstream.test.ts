@@ -15,10 +15,13 @@ import { resolveApiBase } from './upstream';
  */
 
 const ORIGINAL = process.env.SIGAP_API_INTERNAL;
+const ORIGINAL_ENV = process.env.SIGAP_ENV;
 
 afterEach(() => {
 	if (ORIGINAL === undefined) delete process.env.SIGAP_API_INTERNAL;
 	else process.env.SIGAP_API_INTERNAL = ORIGINAL;
+	if (ORIGINAL_ENV === undefined) delete process.env.SIGAP_ENV;
+	else process.env.SIGAP_ENV = ORIGINAL_ENV;
 });
 
 describe('resolveApiBase', () => {
@@ -55,5 +58,29 @@ describe('resolveApiBase', () => {
 		process.env.SIGAP_API_INTERNAL = '';
 		const resolved = resolveApiBase();
 		expect('unavailable' in resolved).toBe(true);
+	});
+	// Fase 3 slice 6: plaintext web -> api transport is refused outside
+	// local — the hop carries patient data and session headers.
+	it('refuses a plaintext http upstream in production', () => {
+		process.env.SIGAP_ENV = 'production';
+		process.env.SIGAP_API_INTERNAL = 'http://api:8080';
+		const resolved = resolveApiBase();
+		expect('base' in resolved).toBe(false);
+		if (!('unavailable' in resolved)) throw new Error('expected an unavailable response');
+		expect(resolved.unavailable.status).toBe(503);
+	});
+
+	it('accepts an https upstream in production', () => {
+		process.env.SIGAP_ENV = 'production';
+		process.env.SIGAP_API_INTERNAL = 'https://api:8080';
+		const resolved = resolveApiBase();
+		expect('base' in resolved && resolved.base).toBe('https://api:8080');
+	});
+
+	it('keeps plaintext http for local dev', () => {
+		process.env.SIGAP_ENV = 'local';
+		process.env.SIGAP_API_INTERNAL = 'http://127.0.0.1:18080';
+		const resolved = resolveApiBase();
+		expect('base' in resolved && resolved.base).toBe('http://127.0.0.1:18080');
 	});
 });

@@ -276,6 +276,16 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Fail-fast: internal transport TLS (Fase 3 slice 6). Outside local
+	// the web -> api, api -> engine and api -> Postgres paths must all be
+	// verified TLS against the internal CA; a missing/broken certificate
+	// refuses the boot instead of downgrading to plaintext.
+	if err := config.GuardInternalTLS(); err != nil {
+		slog.Error("internal TLS guard failed", "err", err)
+		fmt.Fprintln(os.Stderr, "FATAL:", err)
+		os.Exit(1)
+	}
+
 	// Fail-fast: field-encryption key (Fase 3 slice 1). Outside local
 	// the API refuses to start without a readable field key — serving
 	// bookings it cannot seal, or appointments it cannot open, would
@@ -632,7 +642,27 @@ func main() {
 		}
 	}()
 
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	// Internal HTTPS (Fase 3 slice 6): when the internal-TLS files are
+	// configured the API itself terminates TLS for the web -> api path
+	// (the edge Traefik -> web hop is a separate, public TLS leg). The
+	// guard above already refused a partial/broken configuration and any
+	// non-local boot without certificates, so reaching here with files
+	// set means they loaded. Plain HTTP remains only for local dev.
+	if _, certFile, keyFile := config.InternalTLSFiles(); certFile != "" && keyFile != "" {
+		tlsCfg, err := config.LoadInternalTLS()
+		if err != nil {
+			slog.Error("internal TLS load failed; refusing to serve plaintext", "err", err)
+			fmt.Fprintln(os.Stderr, "FATAL:", err)
+			os.Exit(1)
+		}
+		srv.TLSConfig = tlsCfg
+		slog.Info("api listening with internal TLS", "addr", listenAddr)
+		err = srv.ListenAndServeTLS("", "")
+		if err != nil && err != http.ErrServerClosed {
+			slog.Error("server error", "err", err)
+			os.Exit(1)
+		}
+	} else if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		slog.Error("server error", "err", err)
 		os.Exit(1)
 	}
