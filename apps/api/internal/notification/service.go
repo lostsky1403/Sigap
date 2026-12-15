@@ -207,10 +207,13 @@ RETURNING id, created_at, updated_at`
 // whose RelatedResourceID is not a UUID pass through untouched (the
 // resource id is opaque metadata for those). A missing ledger row is
 // grandfathered; a withdrawn row refuses with ErrConsentWithdrawn; a
-// query error fails closed — EXCEPT a missing ledger TABLE (SQLSTATE
-// 42P01), which is grandfathered too: a database that has not applied
-// migration 0020 has no consent to withdraw, and the migration-0011
-// transition test Enqueues against exactly such a schema.
+// row whose expires_at has passed refuses with ErrConsentExpired
+// (Fase 3 slice 5; legacy rows have expires_at NULL and never lapse
+// here); a query error fails closed — EXCEPT a missing ledger TABLE
+// (SQLSTATE 42P01), which is grandfathered too: a database that has
+// not applied migration 0020 has no consent to withdraw, and the
+// migration-0011 transition test Enqueues against exactly such a
+// schema.
 func (s *Service) checkAppointmentConsent(ctx context.Context, in EnqueueInput) error {
 	if in.RelatedResourceType != "appointment" || in.RelatedResourceID == "" {
 		return nil
@@ -219,11 +222,11 @@ func (s *Service) checkAppointmentConsent(ctx context.Context, in EnqueueInput) 
 	if err != nil {
 		return nil
 	}
-	var withdrawnAt *time.Time
+	var withdrawnAt, expiresAt *time.Time
 	qerr := s.pool.QueryRow(ctx,
-		`SELECT withdrawn_at FROM patient_consents
+		`SELECT withdrawn_at, expires_at FROM patient_consents
 		  WHERE appointment_id = $1 AND purpose = 'appointment'`,
-		apptID).Scan(&withdrawnAt)
+		apptID).Scan(&withdrawnAt, &expiresAt)
 	if qerr != nil {
 		if errors.Is(qerr, pgx.ErrNoRows) {
 			return nil
@@ -236,6 +239,9 @@ func (s *Service) checkAppointmentConsent(ctx context.Context, in EnqueueInput) 
 	}
 	if withdrawnAt != nil {
 		return ErrConsentWithdrawn
+	}
+	if expiresAt != nil && !time.Now().Before(*expiresAt) {
+		return ErrConsentExpired
 	}
 	return nil
 }

@@ -1,10 +1,11 @@
-# Field-level encryption + blind index + patient identity — Fase 3 slices 1–3
+# Field-level encryption + blind index + patient identity + external identifiers + consent hash — Fase 3 slices 1–5
 
 Fase 3 of the decentralisation design (§3f): patient-identifying columns
 stop being plaintext, and the three patient representations become one.
 Migrations `0024_field_encryption.sql` (slice 1),
-`0025_medical_records_encryption.sql` (slice 2) and
-`0026_patient_identity.sql` (slice 3), package
+`0025_medical_records_encryption.sql` (slice 2),
+`0026_patient_identity.sql` (slice 3) and
+`0027_external_identifiers_consent.sql` (slices 4+5), package
 `apps/api/internal/fieldcrypto/`, operator CLI `apps/api/cmd/field-encrypt`.
 Fase 1 (audit chain) is [audit-chain.md](audit-chain.md); Fase 2 (node
 seal) is [node-seal.md](node-seal.md). This slice is the foundation the
@@ -42,7 +43,8 @@ collected anywhere.
 |---|---|---|
 | `patients` | `full_name`, `phone` (blind), `gender`, `date_of_birth` | `id`, `created_at` — routing/audit shape, no identity |
 | `appointments` | `patient_display_name`, `patient_phone` (blind), `checkin_code` (blind, folded), `notes` | `facility_id`, `service_unit_id`, schedule/practitioner/account ids, `appointment_time`, `status`, check-in/completion timestamps, `queue_ticket_id` — operational lifecycle every queue/availability query needs; they carry no patient identity on their own |
-| `patient_consents` | `patient_phone` (blind) | `appointment_id`, `purpose`, `text_version`, `granted_at`, `withdrawn_at`, `withdrawn_via` — the ledger's evidentiary shape (hash of the consent text itself is slice 5) |
+| `patient_consents` | `patient_phone` (blind) | `appointment_id`, `purpose`, `text_version`, `text_hash`, `grantee_type`/`grantee_id`, `expires_at`, `granted_at`, `withdrawn_at`, `withdrawn_via` — the ledger's evidentiary shape (slice 5) |
+| `external_identifiers` | `value` (blind, domain `external_identifier` over `system\|normalised`) | `patient_id`, `system`, `verification_status`, `verified_at`, `source`, timestamps — mapping shape, no identity on its own. **Empty until SATUSEHAT onboarding; no write path exists yet** |
 | `medical_records` | `patient_phone` (blind, shared `phone` domain) | `facility_id`, `queue_number`, `formatted_number` (the public queue label), `visit_time`, `signature` — already an HMAC keyed by `SIGAP_SIGNING_SECRET` in the engine, not a plain hash, so it does not leak the phone |
 | `notification_outbox` | `recipient_contact_hash` is now HMAC under the notify subkey, `recipient_contact_hash_kid` names the key generation | `recipient_contact_masked` (display mask), subject/body (digit-denial checked), status/timestamps — operational shape. NULL kid = legacy plain-SHA-256 row (below) |
 
@@ -450,6 +452,124 @@ backfill/claim, and the identity counts will show it. Restoring the
 at the usual cost of bookings made after it.
 
 
+## External identifiers (slice 4, migration 0027)
+
+`external_identifiers` is the mapping table SATUSEHAT onboarding will
+need (design §3d: NIK → Nomor IHS via the Master Patient Index),
+created and reviewed **empty**, before any real value exists:
+
+| Column | Shape |
+|---|---|
+| `patient_id` | UUID FK → `patients(id)` `ON DELETE RESTRICT` |
+| `system` | internal code `nik` \| `ihs_number` (CHECK). FHIR URI mapping lives in code/docs, not stored data: `nik` → `https://fhir.kemkes.go.id/id/nik`; the `ihs_number` FHIR system URI is confirmed against the SATUSEHAT sandbox at onboarding, not guessed into data now |
+| `value_enc` | `sigap-fc1` envelope, AAD `external_identifiers\|value`; shape CHECK refuses plaintext |
+| `value_blind` | keyed HMAC blind index, domain `external_identifier` over `system\|normalised` (spaces/hyphens stripped, upper-cased — `NormalizeExternalIdentifier`) |
+| `verification_status` | `unverified` \| `verified` (`verified_at` set, CHECK-enforced pair) \| `rejected` |
+| `source` | `satusehat` \| `operator` \| `import` (CHECK) |
+| `created_at` / `updated_at` | timestamps |
+
+Uniqueness is partial (`WHERE verification_status <> 'rejected'`):
+`UNIQUE(system, value_blind)` — the same NIK/IHS can never point at
+two patients — and `UNIQUE(patient_id, system)` — one live value per
+system per patient. A `rejected` row is kept for the record and
+blocks neither, so a corrected value can replace it.
+
+**There is no write path in this slice — deliberately.** No public
+UI, no endpoint, no CLI command records an identifier; NIK is not
+collected until a facility actually connects to SATUSEHAT (the
+standing decision), and collecting it earlier would be liability
+without a purpose. What exists is the sealing contract the future
+bridge writer must use (`fieldcrypto.SealExternalIdentifier`), plus
+verify/backfill coverage: `field-encrypt verify` decrypts every row
+and checks its blind index (undecryptable/mismatch block, like every
+sealed field) and prints counts by system/status — expect all zero
+until onboarding — and `field-encrypt backfill -reencrypt` re-seals
+identifier rows under the active key during rotation. The future
+write path owes, in its own slice: an explicit permission, an audit
+action with label + dropdown entry, and the SATUSEHAT verification
+flow that moves `unverified` → `verified`.
+
+## Consent hash, grantee, expiry (slice 5, migration 0027)
+
+The ledger used to store only `text_version='v1'` — a label pointing
+at wording in the booking form. Now the canonical wording lives in
+`apps/api/internal/consent/text.go`, versioned and frozen (a wording
+change is a new version key, never an in-place edit; a test pins the
+v1 hash), and every new consent row records:
+
+- `text_hash` — SHA-256 hex of the exact canonical bytes for
+  `text_version` (v1: `3b177c94c40c0ad10e89f81b795e726f4afc4fb9825e9f58c52d0b63f26bf1e8`).
+  An auditor recomputes it from the repo text and proves what was
+  agreed. The `consent.granted` audit event carries `text_hash` in
+  its metadata too. Unknown versions are refused at validation and
+  again at insert — never recorded hash-less.
+- `purpose` — already existed (0020); still the single declared
+  value `appointment` (process the booking + send reminders). A
+  sharing purpose is a future migration + text version.
+- `grantee_type` / `grantee_id` — who the consent was granted to:
+  `facility` + the facility the booking is with (pair CHECK: both
+  set or both NULL).
+- `expires_at` — `appointment_time + 30 days`. The purpose is spent
+  once the visit is well past; after expiry the notification gate
+  refuses appointment sends with `ErrConsentExpired`, exactly as a
+  withdrawal refuses with `ErrConsentWithdrawn`. Withdrawal before
+  expiry still stops sends immediately; expiry deletes nothing.
+
+**Legacy rows are declared, not repaired.** Consents granted before
+0027 keep `text_hash NULL` and `expires_at NULL`: the hash was never
+recorded and no expiry was agreed, so neither is reconstructed —
+inventing them would falsify the evidence the ledger exists to
+provide. Legacy rows are governed by withdrawal only (the gate never
+expires a NULL). `grantee_*` is the one backfill, because it is
+provable rather than guessed: migration 0027 sets it from
+`appointments.facility_id` for every existing row. `field-encrypt
+verify` prints the residue (`consents: total / with_text_hash /
+legacy_no_text_hash / legacy_no_expiry / no_grantee / expired /
+withdrawn`) and notes the legacy count — reported, never blocking,
+the same posture as legacy notification hashes and unlinked
+`patient_id` rows. The legacy counts only fall as old appointments
+age out of the ledger's relevance; they are not a deploy gate.
+
+### Deploy order for 0027 (slices 4+5, next deploy)
+
+1. Backup first (next suffix in sequence: `am`), database and the
+   pre-deploy state, as for any deploy.
+2. Migrator one-off (schema 26 → 27). Creates the empty
+   `external_identifiers` table, adds the nullable consent columns,
+   and backfills `grantee_*` from `appointments.facility_id`. The
+   old API keeps running against the widened schema; its consent
+   rows are simply legacy-shaped (NULL hash/expiry, grantee filled
+   only by a later re-run of the migration's UPDATE or not at all —
+   `no_grantee` in verify shows them).
+3. Stop the old API + engine (or drain bookings), run
+   `field-encrypt backfill` (seals any residue, rehashes, links
+   `patient_id`), then `field-encrypt verify` — exit 0, and record
+   the new lines in the ops log: `external_identifiers:` (expect
+   `total=0` — anything else means a write path appeared that this
+   slice did not ship; stop and investigate) and `consents:`
+   (`legacy_no_text_hash` = pre-0027 grants, expected non-zero;
+   `no_grantee` should be 0 unless appointments were deleted).
+4. Start the new API build (engine unchanged by this slice). Smoke
+   test: book a synthetic appointment and confirm its consent row
+   carries `text_hash` = the pinned v1 hash, `grantee_type='facility'`
+   with the booked facility, `purpose='appointment'`, and
+   `expires_at` = appointment + 30 days; withdraw it from the status
+   page and confirm `withdrawn_at` is set; confirm
+   `external_identifiers` is still empty.
+5. Record backfill/verify output in the ops log.
+
+**Rollback, honestly:** before step 4, rollback is the old build
+against the widened schema (new table empty, new columns nullable
+and inert; the grantee backfill is additive). After the new build
+has written consents, rolling back to the old build loses nothing
+structurally — old code ignores the new columns and its gate ignores
+expiry, so sends for expired consents would resume under the old
+build until the new build returns; new bookings under the old build
+again carry NULL hash/expiry and join the legacy count. Restoring
+the `am` backup is only needed if the migration itself must be
+undone, at the usual cost of bookings made after it.
+
+
 ## Fase 3 slice plan
 
 1. **Done (slice 1):** field-encryption foundation + blind index
@@ -458,13 +578,15 @@ at the usual cost of bookings made after it.
 2. **Done (slice 2):** `medical_records` sealing + keyed notification
    hashes + encrypted backups (age, client-side, before they leave
    the host).
-3. **This slice:** patient identity unification — `patient_id` FK on
-   appointments / medical_records / patient_consents, exact-one
+3. **Done (slice 3):** patient identity unification — `patient_id` FK
+   on appointments / medical_records / patient_consents, exact-one
    blind-index backfill, every write path stamps it, proven-only
    app_users link, operator duplicate-merge procedure.
-4. `external_identifiers` table, empty until SATUSEHAT onboarding
-   gives it real values.
-5. Consent text hash (the ledger records what was agreed, not only a
-   version label).
+4. **Done (slice 4):** `external_identifiers` table, sealed + blind
+   indexed, empty until SATUSEHAT onboarding gives it real values;
+   no write path yet.
+5. **Done (slice 5):** consent text hash + purpose/grantee/expiry
+   (the ledger records what was agreed, not only a version label);
+   legacy rows declared, never reconstructed.
 6. Internal TLS verification (web→API, API→engine gRPC, DB
    `verify-full`) + written DPIA.
