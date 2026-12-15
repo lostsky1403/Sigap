@@ -1,8 +1,10 @@
-# Field-level encryption + blind index — Fase 3 slices 1–2
+# Field-level encryption + blind index + patient identity — Fase 3 slices 1–3
 
 Fase 3 of the decentralisation design (§3f): patient-identifying columns
-stop being plaintext. Migrations `0024_field_encryption.sql` (slice 1)
-and `0025_medical_records_encryption.sql` (slice 2), package
+stop being plaintext, and the three patient representations become one.
+Migrations `0024_field_encryption.sql` (slice 1),
+`0025_medical_records_encryption.sql` (slice 2) and
+`0026_patient_identity.sql` (slice 3), package
 `apps/api/internal/fieldcrypto/`, operator CLI `apps/api/cmd/field-encrypt`.
 Fase 1 (audit chain) is [audit-chain.md](audit-chain.md); Fase 2 (node
 seal) is [node-seal.md](node-seal.md). This slice is the foundation the
@@ -24,8 +26,8 @@ phone-number space is a dictionary attack waiting to happen.
 longer reveals these fields. The running API still decrypts for
 authorised operators and for the citizen flows that need the values;
 this is protection at rest, not end-to-end encryption, and it does not
-cover `app_users` identity (later slice) or transport encryption
-(slice 6). Slice 2 closed the two slice-1 exclusions —
+cover `app_users` identity beyond the proven link below, or transport
+encryption (slice 6). Slice 2 closed the two slice-1 exclusions —
 `medical_records.patient_phone` is sealed and notification contact
 hashes are keyed — with one honest residue: legacy notification rows
 whose source contact no longer exists keep a plain-SHA-256 hash until
@@ -303,16 +305,163 @@ the `ak` backup (accepting loss of bookings after it) or fix
 forward. Restoring `ak` itself needs the age identity if that backup
 was taken encrypted.
 
+## Patient identity unification (slice 3, migration 0026)
+
+Before this slice there were three unconnected patient representations:
+`patients` (by phone), the inline sealed name/phone on `appointments`,
+and the `app_users` citizen account linked by
+`appointments.patient_account_id` (0014). `medical_records` and
+`patient_consents` were tied to a person only by the phone blind
+index. Migration 0026 gives all three tables a real
+`patient_id UUID REFERENCES patients(id) ON DELETE RESTRICT` (the same
+delete posture as `queue_tickets.patient_id`: history cannot be
+deleted out from under a patient row), one index each.
+
+**NULL is a permanent, honest state, not only a transition.** A row
+whose phone blind index matches no patient — the person booked but
+never checked in or walked in, so no `patients` row was ever minted —
+or matches ambiguously stays `patient_id NULL`: "not proven to belong
+to a `patients` row", exactly as `patient_account_id` NULL means
+anonymous. There is no NOT NULL migration planned on top of guessed
+links; one would require every legacy NULL resolved by an operator
+decision first.
+
+**New writes always fill `patient_id`:**
+
+| Path | How |
+|---|---|
+| Citizen booking + admin create (shared `createAppointmentRecord`) | The `patients` row is resolved-or-minted by phone blind index **inside the booking transaction**; appointment and consent are stamped with it. A failed booking leaves no orphan patient. First recorded name still wins (P-17) — it is now recorded at booking instead of check-in. |
+| Walk-in + check-in (queue engine) | The engine already resolves the patient for the ticket in its transaction; it now stamps that `patient_id` on the `medical_records` row it writes (sealed and legacy branches alike). `queue_tickets.patient_id` already existed (0001). |
+| Anonymous claim (code + phone proof) | The verified claim resolves-or-mints the patient from the **proven** phone and stamps `patient_id` on the appointment (atomically with `patient_account_id`, `COALESCE` so an existing link is never re-pointed) and on its consent row. A denied claim stamps nothing. |
+| Consent grant | Written in the booking transaction with the same `patient_id` as the appointment. Withdrawal changes no identity columns. |
+
+**`app_users` ↔ `patients`:** there is deliberately **no**
+`app_users.patient_id` column and no linking by email or name — the
+sign-up provisioning hook already refuses email linking as an
+account-takeover vector, and this slice does not reintroduce it. The
+proven link is the pair of FKs on one appointment row:
+`patient_account_id` (authenticated booking, or claim proof) next to
+`patient_id` (same booking, or the same claim proof). An account with
+no claimed/authenticated appointment has no proven patient link, and
+the system says so by absence rather than guessing one.
+
+**Inline fields are transition shape, declared:** the sealed inline
+name/phone/check-in code on `appointments` stay written and read —
+they are the check-in/claim proof surface and the pre-0026 rows'
+identity evidence. Dropping them is a later migration after a deploy
+proves every row linked or honestly NULL; nothing was silently
+removed in this slice. NIK is still not collected anywhere.
+
+### Linking legacy rows (backfill)
+
+`field-encrypt backfill` now ends with the identity link step (after
+sealing, so every row that can carry a blind index does; linking
+itself needs no key — it compares blind indexes already stored and
+decrypts nothing). The rule is exact-one:
+
+- blind index matches **exactly one** `patients` row → linked;
+- **zero** matches → stays NULL, counted `no_match`. The linker never
+  mints a patient from a sealed name; the person links themselves
+  through the next booking/check-in/claim write path;
+- **more than one** match → stays NULL, counted `ambiguous`. The
+  partial unique index `uq_patients_phone_blind` makes this
+  impossible in a healthy database; the rule holds anyway, because
+  guessing which same-number patient a visit belongs to is how one
+  person's history lands on another's record;
+- **no blind index** (seal backfill has not reached the row) → stays
+  NULL, counted `no_blind` — sealing, not identity, is the blocker;
+- already-linked rows are **never re-pointed**, even if a duplicate
+  patient appears later.
+
+Each table links in one atomic `UPDATE ... WHERE patient_id IS
+NULL`: a crash rolls that table back whole, finished tables stay
+finished, re-running links only what is still NULL (idempotent,
+resumable). Reports are counts only.
+
+`field-encrypt verify` prints the link state per table
+(`linked / linkable / ambiguous / no_match / no_blind`, plus
+`duplicate_patient_blinds`) and warns about the residue — reported,
+**never blocking**, the same posture as legacy notification hashes:
+ambiguous/no-match rows legitimately stay NULL, and blocking the
+deploy on them would brick the upgrade without linking anything.
+
+### Duplicate patients: detection and the operator merge procedure
+
+Duplicates by blind index cannot be created while
+`uq_patients_phone_blind` holds, and every write path resolves by
+blind index before minting, so new duplicates should not occur.
+Detection is the `duplicate_patient_blinds` count in verify (expect
+0) plus the `ambiguous` link counts. **Merging is never automatic.**
+If duplicates are ever found (index dropped/bypassed, pre-0024
+plaintext-spelling duplicates sealed into two rows, manual data
+surgery), the operator procedure is:
+
+1. Stop writes (drain bookings/check-ins) and take a backup.
+2. Identify the duplicate set by blind index (counts/ids only in
+   tickets and logs; decrypt names only in the operator session that
+   needs them, never into chat).
+3. Decide the surviving row with the facility: earliest created,
+   most history, correct name spelling — a human decision recorded
+   in the ops log with both ids.
+4. Re-point `appointments`, `medical_records`, `patient_consents`
+   and `queue_tickets` from the losing id to the survivor in one
+   transaction; verify row counts before/after match.
+5. Delete the losing `patients` row (RESTRICT FKs prove nothing
+   still points at it), restore `uq_patients_phone_blind` if it was
+   dropped, re-run `field-encrypt backfill` (links any ambiguous
+   residue) and `verify` — `duplicate_patient_blinds` and
+   `ambiguous` must read 0 before reopening writes.
+
+No code in this slice performs steps 3–5 silently; a future merge
+tool, if ever built, must keep the human decision and the count
+proof.
+
+### Deploy order for 0026 (slice 3, next deploy)
+
+1. Backup first (next suffix in sequence: `al`), database and the
+   pre-deploy state, as for any deploy.
+2. Migrator one-off (schema 25 → 26). The old API/engine keep
+   running against the widened schema; the new columns are nullable
+   and nothing they write is refused (their rows simply carry
+   `patient_id` NULL until the backfill or a claim links them).
+3. Stop the old API + engine (or drain bookings), run
+   `field-encrypt backfill` (seals any residue, rehashes, then links
+   `patient_id` exact-one), then `field-encrypt verify` — exit 0,
+   and record the identity counts (`linked / ambiguous / no_match /
+   no_blind / duplicate_patient_blinds`) in the ops log. Non-zero
+   ambiguous/no-match is expected residue, not a failure; non-zero
+   `duplicate_patient_blinds` or `no_blind` means stop and resolve
+   before proceeding.
+4. Start the new API + engine build. Smoke test: book a synthetic
+   appointment and confirm appointment + consent carry the same
+   non-NULL `patient_id`; check in (or walk in) and confirm the new
+   `medical_records` row carries that `patient_id`; claim an
+   anonymous synthetic appointment and confirm both
+   `patient_account_id` and `patient_id` are stamped.
+5. Record backfill/verify output in the ops log.
+
+**Rollback, honestly:** before step 3, rollback is the old build
+against the widened schema (extra nullable columns are inert). After
+the new build has written rows, rolling back to the old build loses
+nothing structurally — old code ignores `patient_id` — but new
+bookings made under the old build again carry NULL until the next
+backfill/claim, and the identity counts will show it. Restoring the
+`al` backup is only needed if the migration itself must be undone,
+at the usual cost of bookings made after it.
+
+
 ## Fase 3 slice plan
 
 1. **Done (slice 1):** field-encryption foundation + blind index
    (patients / appointments / patient_consents), backfill + verify
    CLI, rotation.
-2. **This slice:** `medical_records` sealing + keyed notification
+2. **Done (slice 2):** `medical_records` sealing + keyed notification
    hashes + encrypted backups (age, client-side, before they leave
    the host).
-3. Patient identity unification (the three representations: patients
-   by-phone, inline appointments, app_users account link).
+3. **This slice:** patient identity unification — `patient_id` FK on
+   appointments / medical_records / patient_consents, exact-one
+   blind-index backfill, every write path stamps it, proven-only
+   app_users link, operator duplicate-merge procedure.
 4. `external_identifiers` table, empty until SATUSEHAT onboarding
    gives it real values.
 5. Consent text hash (the ledger records what was agreed, not only a

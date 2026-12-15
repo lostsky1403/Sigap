@@ -437,17 +437,33 @@ func createAppointmentRecord(ctx context.Context, pool *pgxpool.Pool, req BookAp
 		return fail(http.StatusInternalServerError, "Gagal menyimpan janji temu.")
 	}
 
+	// Fase 3 slice 3: resolve (or mint) the patients row for this
+	// phone INSIDE the booking transaction, so the appointment and
+	// its consent point at a real patient_id from birth and a failed
+	// booking leaves no orphan patient behind. Before this slice the
+	// patients row only appeared at check-in/walk-in and the
+	// appointment was tied to the person by the inline sealed
+	// name/phone alone. First recorded name still wins (P-17) — it
+	// is now simply recorded at booking instead of check-in. The
+	// inline sealed fields stay written: they are the transition
+	// shape and the check-in/claim proof surface (operations doc).
+	patientID, err := upsertPatientByPhone(ctx, tx, req.PatientDisplayName, phone)
+	if err != nil {
+		slog.Error("booking patient upsert failed", "err", err.Error())
+		return fail(http.StatusInternalServerError, "Gagal menyimpan janji temu.")
+	}
+
 	// Insert appointment
 	var id string
 	err = tx.QueryRow(ctx,
 		`INSERT INTO appointments
 		 (facility_id, service_unit_id, practitioner_schedule_id, patient_display_name_enc,
 		  patient_phone_enc, patient_phone_blind, appointment_time, status, checkin_code_enc,
-		  checkin_code_blind, notes_enc, patient_account_id, created_at, updated_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, 'scheduled', $8, $9, $10, $11, NOW(), NOW())
+		  checkin_code_blind, notes_enc, patient_account_id, patient_id, created_at, updated_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, 'scheduled', $8, $9, $10, $11, $12, NOW(), NOW())
 		 RETURNING id`,
 		req.FacilityID, req.ServiceUnitID, strPtr(req.PractitionerScheduleID),
-		nameEnc, phoneEnc, phoneBlindIdx, aptTime, codeEnc, codeBlindIdx, notesEnc, patientAccountID).Scan(&id)
+		nameEnc, phoneEnc, phoneBlindIdx, aptTime, codeEnc, codeBlindIdx, notesEnc, patientAccountID, patientID).Scan(&id)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" &&
@@ -491,10 +507,10 @@ func createAppointmentRecord(ctx context.Context, pool *pgxpool.Pool, req BookAp
 	var consentID string
 	err = tx.QueryRow(ctx,
 		`INSERT INTO patient_consents
-		 (appointment_id, patient_phone_enc, patient_phone_blind, purpose, text_version)
-		 VALUES ($1, $2, $3, 'appointment', $4)
+		 (appointment_id, patient_id, patient_phone_enc, patient_phone_blind, purpose, text_version)
+		 VALUES ($1, $2, $3, $4, 'appointment', $5)
 		 RETURNING id`,
-		id, consentPhoneEnc, phoneBlindIdx, consentVersion).Scan(&consentID)
+		id, patientID, consentPhoneEnc, phoneBlindIdx, consentVersion).Scan(&consentID)
 	if err != nil {
 		slog.Error("booking consent insert failed",
 			"facility_id", req.FacilityID,

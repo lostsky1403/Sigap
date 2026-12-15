@@ -330,6 +330,11 @@ pub async fn generate_queue_number_tx(
     // record-integrity checksum. The checksum proves the row was written
     // by this server; it is not a tamper-proof proof for third parties.
     //
+    // Fase 3 slice 3: the record is stamped with patient_id — the
+    // patients row this same transaction resolved for the ticket —
+    // so the visit history is tied to the person by FK, not only by
+    // the phone blind index. Both branches below bind it first.
+    //
     // Fase 3 slice 2: when the Go API sends the sealed medical phone
     // (medical_phone_enc / medical_phone_blind), the engine stores it
     // opaque and writes NO plaintext patient_phone — the same posture
@@ -350,10 +355,11 @@ pub async fn generate_queue_number_tx(
             }
             sqlx::query(
                 r#"
-                INSERT INTO medical_records (patient_phone_enc, patient_phone_blind, facility_id, queue_number, formatted_number, signature, visit_time)
-                VALUES ($1, $2, $3, $4, $5, $6, $7)
+                INSERT INTO medical_records (patient_id, patient_phone_enc, patient_phone_blind, facility_id, queue_number, formatted_number, signature, visit_time)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
                 "#,
             )
+            .bind(patient_id)
             .bind(phone_enc)
             .bind(phone_blind)
             .bind(facility_id)
@@ -368,10 +374,11 @@ pub async fn generate_queue_number_tx(
         (None, None) => {
             sqlx::query(
                 r#"
-                INSERT INTO medical_records (patient_phone, facility_id, queue_number, formatted_number, signature, visit_time)
-                VALUES ($1, $2, $3, $4, $5, $6)
+                INSERT INTO medical_records (patient_id, patient_phone, facility_id, queue_number, formatted_number, signature, visit_time)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
                 "#,
             )
+            .bind(patient_id)
             .bind(&phone)
             .bind(facility_id)
             .bind(next_number)
