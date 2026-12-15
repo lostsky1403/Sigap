@@ -38,6 +38,18 @@ export interface ProxyUpstreamOptions {
 	method?: string;
 	headers?: Record<string, string>;
 	body?: BodyInit | null;
+	/**
+	 * Copy the upstream `Cache-Control` onto the proxied response.
+	 * Opt-in per route, never the default: only the public seal
+	 * proxies (node keys + signed checkpoints, identical for every
+	 * caller) set this, because the API publishes
+	 * `Cache-Control: public, max-age=300` there as part of its
+	 * contract with third-party verifiers. Authenticated and admin
+	 * proxies must not opt in — if the API ever sent a cache header
+	 * on a per-user response, forwarding it by default would let a
+	 * shared cache store one user's answer for the next.
+	 */
+	passthroughCacheControl?: boolean;
 	/** Test seam. Production callers never set this. */
 	timeoutMs?: number;
 }
@@ -82,11 +94,16 @@ export async function proxyUpstream(
 		// rejects the body stream, so text() throws instead of
 		// hanging after the headers arrived.
 		const text = await upstream.text();
+		const headers: Record<string, string> = {
+			'Content-Type': upstream.headers.get('content-type') || 'application/json'
+		};
+		if (options.passthroughCacheControl) {
+			const cacheControl = upstream.headers.get('cache-control');
+			if (cacheControl) headers['Cache-Control'] = cacheControl;
+		}
 		return new Response(text, {
 			status: upstream.status,
-			headers: {
-				'Content-Type': upstream.headers.get('content-type') || 'application/json'
-			}
+			headers
 		});
 	} catch (cause) {
 		if (timedOut || isTimeout(cause)) {

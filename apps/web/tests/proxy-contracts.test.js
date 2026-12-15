@@ -215,7 +215,7 @@ const manifest = [
 	{ route: 'events/beds/+server.ts', methods: { GET: ['`${resolved.base}/api/v1/events/beds`'] } },
 	{
 		route: 'facilities/nearby/+server.ts',
-		methods: { GET: ['`${resolved.base}/api/v1/facilities/nearby${query}`'] }
+		methods: { GET: ['`/api/v1/facilities/nearby${query}`'] }
 	},
 	{ route: 'patient/status/+server.ts', methods: { GET: ['`/api/v1/patient/status${query}`'] } },
 	{ route: 'patient/appointments/+server.ts', methods: { GET: ["'/api/v1/patient/appointments'"] } },
@@ -239,20 +239,32 @@ const manifest = [
 		route: 'patient/appointments/consent/withdraw/+server.ts',
 		methods: { POST: ["'/api/v1/patient/appointments/consent/withdraw'"] }
 	},
-	{ route: 'public/facilities/+server.ts', methods: { GET: ['`${resolved.base}/api/v1/public/facilities${query}`'] } },
+	{ route: 'public/facilities/+server.ts', methods: { GET: ['`/api/v1/public/facilities${query}`'] } },
 	{
 		route: 'public/facilities/[id]/+server.ts',
-		methods: { GET: ['`${resolved.base}/api/v1/public/facilities/${encodeURIComponent(event.params.id ?? \'\')}${query}`'] }
+		methods: { GET: ['`/api/v1/public/facilities/${encodeURIComponent(event.params.id ?? \'\')}${query}`'] }
 	},
-	{ route: 'public/schedules/+server.ts', methods: { GET: ['`${resolved.base}/api/v1/public/schedules${query}`'] } },
-	{ route: 'public/service-units/+server.ts', methods: { GET: ['`${resolved.base}/api/v1/public/service-units${query}`'] } },
-	{ route: 'queues/generate/+server.ts', methods: { POST: ['`${resolved.base}/api/v1/queues/generate`'] } }
+	{ route: 'public/schedules/+server.ts', methods: { GET: ['`/api/v1/public/schedules${query}`'] } },
+	{ route: 'public/service-units/+server.ts', methods: { GET: ['`/api/v1/public/service-units${query}`'] } },
+	{
+		// Fase 2 seal publication: signed checkpoint history, GET only,
+		// no credentials forwarded, only ?limit= reaches the upstream.
+		// The third seal path (/.well-known/sigap-keys) lives outside
+		// api/v1, so it is pinned by seal-proxy.test.ts, not this manifest.
+		route: 'public/audit-checkpoints/+server.ts',
+		methods: { GET: ['`/api/v1/public/audit-checkpoints${query}`'] }
+	},
+	{
+		route: 'public/audit-checkpoints/latest/+server.ts',
+		methods: { GET: ["'/api/v1/public/audit-checkpoints/latest'"] }
+	},
+	{ route: 'queues/generate/+server.ts', methods: { POST: ["'/api/v1/queues/generate'"] } }
 ];
 
 assert.deepEqual(
 	discoveredRoutes,
 	manifest.map(({ route }) => route).sort(),
-	'Proxy manifest must cover exactly the 44 API proxy files'
+	'Proxy manifest must cover exactly the 46 API proxy files'
 );
 
 const methodBlock = (source, method) => {
