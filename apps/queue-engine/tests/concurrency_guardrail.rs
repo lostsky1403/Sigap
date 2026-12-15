@@ -85,6 +85,9 @@ async fn concurrent_queue_requests_produce_unique_numbers() {
                     phone: format!("081234567{:03}", i),
                     gender: Some("L".to_string()),
                     date_of_birth: Some("1990-01-01".to_string()),
+                full_name_enc: None,
+                phone_enc: None,
+                phone_blind: None,
                 }),
             };
             let resp =
@@ -193,6 +196,9 @@ async fn first_ticket_of_the_day_is_race_free_from_empty_counter() {
                     phone: format!("081234568{:03}", i),
                     gender: Some("L".to_string()),
                     date_of_birth: Some("1990-01-01".to_string()),
+                full_name_enc: None,
+                phone_enc: None,
+                phone_blind: None,
                 }),
             };
             sigap_queue_engine::engine::queue::generate_queue_number_tx(&pool, req, TEST_SIGNING_SECRET).await

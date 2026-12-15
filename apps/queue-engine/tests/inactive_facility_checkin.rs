@@ -70,6 +70,9 @@ fn request(check_in_existing_appointment: bool) -> GenerateQueueRequest {
             phone: "081234567899".to_string(),
             gender: Some("L".to_string()),
             date_of_birth: Some("1990-01-01".to_string()),
+            full_name_enc: None,
+            phone_enc: None,
+            phone_blind: None,
         }),
         check_in_existing_appointment,
     }

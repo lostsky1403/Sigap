@@ -3135,7 +3135,8 @@ func (h *AdminHandler) ListAppointments(w http.ResponseWriter, r *http.Request) 
 	query := `SELECT id, facility_id, service_unit_id,
 		    COALESCE(practitioner_id, '00000000-0000-0000-0000-000000000000'::uuid),
 		    COALESCE(practitioner_schedule_id, '00000000-0000-0000-0000-000000000000'::uuid),
-		    appointment_time, status, patient_display_name, checkin_code, queue_ticket_id,
+		    appointment_time, status, patient_display_name, patient_display_name_enc,
+		    checkin_code, checkin_code_enc, queue_ticket_id,
 		    created_at, updated_at
 	 FROM appointments`
 	args := []any{}
@@ -3156,13 +3157,32 @@ func (h *AdminHandler) ListAppointments(w http.ResponseWriter, r *http.Request) 
 	var results []appointmentResponse
 	for rows.Next() {
 		var a appointmentResponse
+		var namePlain, nameEnc, codePlain, codeEnc *string
 		if err := rows.Scan(&a.ID, &a.FacilityID, &a.ServiceUnitID, &a.PractitionerID,
-			&a.PractitionerScheduleID, &a.AppointmentTime, &a.Status, &a.PatientDisplayName,
-			&a.CheckinCode, &a.QueueTicketID, &a.CreatedAt, &a.UpdatedAt); err != nil {
+			&a.PractitionerScheduleID, &a.AppointmentTime, &a.Status, &namePlain, &nameEnc,
+			&codePlain, &codeEnc, &a.QueueTicketID, &a.CreatedAt, &a.UpdatedAt); err != nil {
 			writeError(w, http.StatusInternalServerError, "Gagal membaca data janji temu.")
 			h.logAppointmentAccess(r, actor, "appointment.list", "error", err.Error(), "")
 			return
 		}
+		// Sealed fields are opened here, for the authorised operator
+		// only. A decrypt failure fails the whole list closed: serving
+		// a partial list with silently blank names would hide a key
+		// problem behind plausible-looking data.
+		name, err := decField("appointments", "patient_display_name", nameEnc, namePlain)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "Gagal membaca data janji temu.")
+			h.logAppointmentAccess(r, actor, "appointment.list", "error", err.Error(), "")
+			return
+		}
+		a.PatientDisplayName = name
+		code, err := decField("appointments", "checkin_code", codeEnc, codePlain)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "Gagal membaca data janji temu.")
+			h.logAppointmentAccess(r, actor, "appointment.list", "error", err.Error(), "")
+			return
+		}
+		a.CheckinCode = code
 		results = append(results, a)
 	}
 
@@ -3252,13 +3272,14 @@ func (h *AdminHandler) UpdateAppointmentStatus(w http.ResponseWriter, r *http.Re
 
 	var current string
 	var apptFacility, patientName, patientPhone string
-	selectQuery := `SELECT status, facility_id, patient_display_name, patient_phone FROM appointments WHERE id = $1`
+	var namePlain, nameEnc, phonePlain, phoneEnc *string
+	selectQuery := `SELECT status, facility_id, patient_display_name, patient_display_name_enc, patient_phone, patient_phone_enc FROM appointments WHERE id = $1`
 	selectArgs := []any{id}
 	if !scope.Unrestricted {
-		selectQuery = `SELECT status, facility_id, patient_display_name, patient_phone FROM appointments WHERE id = $1 AND facility_id = ANY($2)`
+		selectQuery = `SELECT status, facility_id, patient_display_name, patient_display_name_enc, patient_phone, patient_phone_enc FROM appointments WHERE id = $1 AND facility_id = ANY($2)`
 		selectArgs = []any{id, scope.IDs}
 	}
-	if err := h.pool.QueryRow(ctx, selectQuery, selectArgs...).Scan(&current, &apptFacility, &patientName, &patientPhone); err != nil {
+	if err := h.pool.QueryRow(ctx, selectQuery, selectArgs...).Scan(&current, &apptFacility, &namePlain, &nameEnc, &phonePlain, &phoneEnc); err != nil {
 		if err == pgx.ErrNoRows {
 			writeError(w, http.StatusNotFound, "Janji temu tidak ditemukan.")
 			h.logAppointmentAccess(r, actor, "appointment.status_updated", "not_found", id, "")
@@ -3266,6 +3287,21 @@ func (h *AdminHandler) UpdateAppointmentStatus(w http.ResponseWriter, r *http.Re
 		}
 		writeError(w, http.StatusInternalServerError, "Gagal membaca status janji temu.")
 		h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", err.Error(), "")
+		return
+	}
+	// Open the sealed name/phone before any transition: counter
+	// check-in hands them to the queue engine, and a decrypt failure
+	// must fail closed BEFORE the status flips, not after.
+	patientName, err := decField("appointments", "patient_display_name", nameEnc, namePlain)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Gagal membaca status janji temu.")
+		h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", err.Error(), apptFacility)
+		return
+	}
+	patientPhone, err = decField("appointments", "patient_phone", phoneEnc, phonePlain)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Gagal membaca status janji temu.")
+		h.logAppointmentAccess(r, actor, "appointment.status_updated", "error", err.Error(), apptFacility)
 		return
 	}
 	if !isValidAppointmentTransition(current, status) {
@@ -3548,26 +3584,19 @@ func (h *AdminHandler) verifyAdminQueueTicket(ctx context.Context, ticketID stri
 // SIGAP_ENGINE_FALLBACK=dev path, where the in-memory FakeQueueService answers
 // without touching any database, so the API must persist the ticket.
 func (h *AdminHandler) recordAdminQueueTicket(ctx context.Context, now time.Time, ticketID, facilityID, patientName, patientPhone, formattedNumber string) error {
+	patientID, err := upsertPatientByPhone(ctx, h.pool, patientName, patientPhone)
+	if err != nil {
+		return err
+	}
 	dayStart, dayEnd := serviceDayRange(now)
-	_, err := h.pool.Exec(ctx,
-		`WITH p AS (
-		    INSERT INTO patients (id, full_name, phone, date_of_birth)
-		    VALUES ($1::uuid, $2, $3, '2000-01-01')
-		    -- P-17: first recorded name wins (see booking's
-		    -- recordQueueTicket for why the old EXCLUDED.full_name
-		    -- overwrite is gone). The no-op update still RETURNINGs
-		    -- the row, so the ticket insert below keeps working.
-		    ON CONFLICT (phone) DO UPDATE SET full_name = patients.full_name
-		    RETURNING id
-		)
-		INSERT INTO queue_tickets (id, facility_id, patient_id, queue_number, formatted_number, status, registered_at, service_date)
-		SELECT $4::uuid, $5::uuid, p.id,
-		       (SELECT COALESCE(MAX(qt.queue_number), 0) + 1 FROM queue_tickets qt
-		         WHERE qt.facility_id = $5::uuid AND qt.registered_at >= $7 AND qt.registered_at < $8),
-		       $6, 'waiting', $9, $10
-		FROM p
-		ON CONFLICT (id) DO NOTHING`,
-		uuid.New().String(), patientName, patientPhone, ticketID, facilityID, formattedNumber, dayStart, dayEnd, now, serviceDayDate(now))
+	_, err = h.pool.Exec(ctx,
+		`INSERT INTO queue_tickets (id, facility_id, patient_id, queue_number, formatted_number, status, registered_at, service_date)
+		 SELECT $1::uuid, $2::uuid, $3::uuid,
+		        (SELECT COALESCE(MAX(qt.queue_number), 0) + 1 FROM queue_tickets qt
+		         WHERE qt.facility_id = $2::uuid AND qt.registered_at >= $5 AND qt.registered_at < $6),
+		        $4, 'waiting', $7, $8
+		 ON CONFLICT (id) DO NOTHING`,
+		ticketID, facilityID, patientID, formattedNumber, dayStart, dayEnd, now, serviceDayDate(now))
 	return err
 }
 

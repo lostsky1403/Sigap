@@ -153,24 +153,95 @@ pub async fn generate_queue_number_tx(
     // different family member booking under the same number rewrote the
     // patient's identity. The no-op update still returns the row for the
     // SELECT below.
-    sqlx::query(
-        r#"
-        INSERT INTO patients (full_name, phone)
-        VALUES ($1, $2)
-        ON CONFLICT (phone) DO UPDATE SET full_name = patients.full_name
-        "#,
-    )
-    .bind(full_name)
-    .bind(&phone)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| Status::internal(format!("upsert pasien gagal: {}", e)))?;
+    //
+    // Fase 3 slice 1: when the Go API sends the sealed form
+    // (full_name_enc / phone_enc / phone_blind), the engine stores it
+    // opaque and writes NO plaintext patient columns; uniqueness and
+    // lookup run on the blind index. The engine never holds the field
+    // key. A partial sealed form is refused — half-sealed is how
+    // plaintext leaks back in. Without the sealed form (direct gRPC
+    // caller, pre-slice Go build) the legacy plaintext upsert runs
+    // unchanged; the operator backfill seals those rows, and the
+    // deploy order starts the new Go API before accepting traffic.
+    let patient = req.patient.as_ref();
+    let sealed = (
+        patient.and_then(|p| p.full_name_enc.as_deref()),
+        patient.and_then(|p| p.phone_enc.as_deref()),
+        patient.and_then(|p| p.phone_blind.as_deref()),
+    );
+    let patient_id: Uuid = match sealed {
+        (Some(name_enc), Some(phone_enc), Some(phone_blind)) => {
+            if !name_enc.starts_with("sigap-fc1.")
+                || !phone_enc.starts_with("sigap-fc1.")
+                || !phone_blind.starts_with("v1:")
+            {
+                return Err(Status::invalid_argument(
+                    "format enkripsi pasien tidak valid",
+                ));
+            }
+            // A pre-backfill row for this phone may still exist in
+            // plaintext form (blind NULL). Reuse it rather than minting
+            // a second patient identity; backfill seals it in place.
+            let digits = phone.trim_start_matches('+');
+            let local = format!("0{}", digits.strip_prefix("62").unwrap_or(digits));
+            let existing: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM patients \
+                 WHERE phone_blind = $1 \
+                    OR (phone_blind IS NULL AND phone IN ($2, $3, $4)) \
+                 ORDER BY (phone_blind IS NOT NULL) DESC LIMIT 1",
+            )
+            .bind(phone_blind)
+            .bind(&phone)
+            .bind(digits)
+            .bind(&local)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| Status::internal(format!("select pasien gagal: {}", e)))?;
+            match existing {
+                Some(id) => id,
+                None => sqlx::query_scalar(
+                    r#"
+                    INSERT INTO patients (full_name_enc, phone_enc, phone_blind)
+                    VALUES ($1, $2, $3)
+                    ON CONFLICT (phone_blind) WHERE phone_blind IS NOT NULL
+                    DO UPDATE SET full_name_enc = patients.full_name_enc
+                    RETURNING id
+                    "#,
+                )
+                .bind(name_enc)
+                .bind(phone_enc)
+                .bind(phone_blind)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|e| Status::internal(format!("upsert pasien gagal: {}", e)))?,
+            }
+        }
+        (None, None, None) => {
+            sqlx::query(
+                r#"
+                INSERT INTO patients (full_name, phone)
+                VALUES ($1, $2)
+                ON CONFLICT (phone) DO UPDATE SET full_name = patients.full_name
+                "#,
+            )
+            .bind(full_name)
+            .bind(&phone)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| Status::internal(format!("upsert pasien gagal: {}", e)))?;
 
-    let patient_id: Uuid = sqlx::query_scalar("SELECT id FROM patients WHERE phone = $1")
-        .bind(&phone)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| Status::internal(format!("select pasien gagal: {}", e)))?;
+            sqlx::query_scalar("SELECT id FROM patients WHERE phone = $1")
+                .bind(&phone)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|e| Status::internal(format!("select pasien gagal: {}", e)))?
+        }
+        _ => {
+            return Err(Status::invalid_argument(
+                "bentuk tersegel pasien tidak lengkap (full_name_enc, phone_enc, phone_blind wajib bersama)",
+            ));
+        }
+    };
 
     // 3. Atomic daily counter (THE critical part for Zero Double-Booking).
     // One INSERT ... ON CONFLICT DO UPDATE ... RETURNING creates-or-increments

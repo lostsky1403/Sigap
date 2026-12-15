@@ -146,6 +146,14 @@ services:
       # (Traefik) is one hop; requests reach the API through the SvelteKit
       # proxy on top of that, so the count is explicit rather than assumed.
       SIGAP_TRUSTED_PROXIES: ${SIGAP_TRUSTED_PROXIES:-2}
+      # Fase 3 slice 1 field-encryption key (docs/operations/field-encryption.md).
+      # Path INSIDE the container to a mode-0600 key file the operator
+      # bind-mounts read-only into the api service only (overlay compose);
+      # the engine, web and postgres services never see it. Empty in
+      # local dev = booking/check-in fail closed with a clear log line;
+      # non-local environments refuse to start without it.
+      SIGAP_FIELD_KEY_FILE: ${SIGAP_FIELD_KEY_FILE:-}
+      SIGAP_FIELD_RETIRED_KEY_FILES: ${SIGAP_FIELD_RETIRED_KEY_FILES:-}
     depends_on:
       postgres:
         condition: service_healthy

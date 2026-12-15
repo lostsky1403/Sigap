@@ -109,20 +109,29 @@ func TestCreateAppointment_Success(t *testing.T) {
 		t.Fatalf("unexpected create payload: %+v", resp.Data)
 	}
 
-	// The appointment row carries the canonical phone (P-17) and no
-	// patient account: the citizen claims it later with code + phone.
-	var storedPhone, storedStatus string
+	// The appointment row carries the canonical phone (P-17), sealed
+	// since Fase 3 slice 1 (plaintext column NULL, envelope decrypts
+	// to the canonical form), and no patient account: the citizen
+	// claims it later with code + phone.
+	var storedPhonePlain, storedPhoneEnc, storedStatus *string
 	var accountID *string
 	if err := pool.QueryRow(ctx,
-		`SELECT patient_phone, status, patient_account_id FROM appointments WHERE id = $1`,
-		resp.Data.ID).Scan(&storedPhone, &storedStatus, &accountID); err != nil {
+		`SELECT patient_phone, patient_phone_enc, status, patient_account_id FROM appointments WHERE id = $1`,
+		resp.Data.ID).Scan(&storedPhonePlain, &storedPhoneEnc, &storedStatus, &accountID); err != nil {
 		t.Fatalf("read appointment: %v", err)
+	}
+	if storedPhonePlain != nil {
+		t.Errorf("patient_phone plaintext=%q, want NULL (sealed)", *storedPhonePlain)
+	}
+	storedPhone, err := decField("appointments", "patient_phone", storedPhoneEnc, storedPhonePlain)
+	if err != nil {
+		t.Fatalf("decrypt patient_phone: %v", err)
 	}
 	if storedPhone != "+6281234567890" {
 		t.Errorf("patient_phone=%q, want +6281234567890", storedPhone)
 	}
-	if storedStatus != "scheduled" {
-		t.Errorf("status=%q, want scheduled", storedStatus)
+	if storedStatus == nil || *storedStatus != "scheduled" {
+		t.Errorf("status=%v, want scheduled", storedStatus)
 	}
 	if accountID != nil {
 		t.Errorf("patient_account_id=%v, want NULL (claimed later via P-14)", *accountID)
@@ -134,7 +143,7 @@ func TestCreateAppointment_Success(t *testing.T) {
 		`SELECT COUNT(*) FROM patient_consents
 		  WHERE appointment_id = $1 AND purpose = 'appointment'
 		    AND text_version = 'v1' AND withdrawn_at IS NULL
-		    AND patient_phone = '+6281234567890'`,
+		    AND patient_phone IS NULL AND patient_phone_enc IS NOT NULL`,
 		resp.Data.ID).Scan(&consentCount); err != nil {
 		t.Fatalf("count consent rows: %v", err)
 	}

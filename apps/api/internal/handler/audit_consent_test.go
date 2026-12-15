@@ -259,14 +259,24 @@ func TestBookAppointment_CreatesConsentRowAndAudits(t *testing.T) {
 	apptID, _ := bookConsentedAppointment(t, h, facID, unitID, schedID, aptTime, "081234567890")
 
 	// One consent row, same transaction as the appointment: canonical
-	// phone, purpose appointment, text version v1, not withdrawn.
-	var phone, purpose, version string
+	// phone sealed since Fase 3 slice 1 (plaintext NULL, envelope
+	// decrypts to canonical), purpose appointment, text version v1,
+	// not withdrawn.
+	var phonePlain, phoneEnc *string
+	var purpose, version string
 	var withdrawn *time.Time
 	if err := pool.QueryRow(ctx,
-		`SELECT patient_phone, purpose, text_version, withdrawn_at
+		`SELECT patient_phone, patient_phone_enc, purpose, text_version, withdrawn_at
 		   FROM patient_consents WHERE appointment_id = $1`, apptID).
-		Scan(&phone, &purpose, &version, &withdrawn); err != nil {
+		Scan(&phonePlain, &phoneEnc, &purpose, &version, &withdrawn); err != nil {
 		t.Fatalf("consent row missing for appointment %s: %v", apptID, err)
+	}
+	if phonePlain != nil {
+		t.Errorf("consent phone plaintext=%q, want NULL (sealed)", *phonePlain)
+	}
+	phone, err := decField("patient_consents", "patient_phone", phoneEnc, phonePlain)
+	if err != nil {
+		t.Fatalf("decrypt consent phone: %v", err)
 	}
 	if phone != "+6281234567890" {
 		t.Errorf("consent phone=%q, want canonical +6281234567890", phone)

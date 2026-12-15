@@ -21,6 +21,7 @@ import (
 	"github.com/sigap/sigap/apps/api/internal/config"
 	"github.com/sigap/sigap/apps/api/internal/dbpool"
 	"github.com/sigap/sigap/apps/api/internal/events"
+	"github.com/sigap/sigap/apps/api/internal/fieldcrypto"
 	"github.com/sigap/sigap/apps/api/internal/grpc"
 	"github.com/sigap/sigap/apps/api/internal/handler"
 	"github.com/sigap/sigap/apps/api/internal/identity"
@@ -273,6 +274,23 @@ func main() {
 		slog.Error("TLS guard failed", "err", err)
 		fmt.Fprintln(os.Stderr, "FATAL:", err)
 		os.Exit(1)
+	}
+
+	// Fail-fast: field-encryption key (Fase 3 slice 1). Outside local
+	// the API refuses to start without a readable field key — serving
+	// bookings it cannot seal, or appointments it cannot open, would
+	// either leak plaintext or strand patients. In local dev a missing
+	// key only warns; the affected endpoints fail closed per request.
+	if ring, err := fieldcrypto.LoadFromEnv(); err != nil {
+		if strings.EqualFold(strings.TrimSpace(os.Getenv("SIGAP_ENV")), "local") {
+			slog.Warn("field encryption key not configured; booking/check-in/admin appointment reads will fail closed until SIGAP_FIELD_KEY_FILE is set", "err", err)
+		} else {
+			slog.Error("field encryption key unavailable; refusing to start", "err", err)
+			fmt.Fprintln(os.Stderr, "FATAL: field encryption key unavailable:", err)
+			os.Exit(1)
+		}
+	} else {
+		slog.Info("field encryption enabled", "active_kid", ring.ActiveKID(), "ring_kids", ring.KIDs())
 	}
 
 	// Boot banner: show auth mode + environment for operational visibility.
