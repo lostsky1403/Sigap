@@ -65,6 +65,15 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 SUT=${1:-$SCRIPT_DIR/db-metadata-inspection.sql}
 REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
 MIG_DIR=${SIGAP_MIG_DIR:-$REPO_ROOT/packages/db/migrations}
+# Fase 3 slice 2: the regional classifier pins notification_outbox's
+# recipient_contact_hash_kid column + shape constraint (migration 0025);
+# the historical classifier does not. The hand-built release fixture
+# must match the contract under test, or every variant classifies
+# UNEXPECTED_DRIFT for a reason unrelated to the phone predicates the
+# variants isolate. Detect from the SUT itself so the two runs of this
+# suite (historical + regional) each build their own release shape.
+KID_EXPECTED=0
+grep -q 'recipient_contact_hash_kid' "$SUT" 2>/dev/null && KID_EXPECTED=1
 
 [ -f "$SUT" ] || { echo "FAIL: $SUT not found"; exit 1; }
 
@@ -227,7 +236,8 @@ SQL
 [ $? -eq 0 ] || die "tracking table for $1"
 }
 
-# The 17 release columns and the 10 release CHECK constraints, with the two
+# The release columns and CHECK constraints (17/10 historical, 18/11 with
+# the slice-2 kid column when the SUT pins it), with the two
 # phone predicates parameterised: $2 = subject predicate, $3 = body predicate.
 release_table() {
 px -d "$1" >/dev/null 2>&1 <<SQL
@@ -262,6 +272,16 @@ CREATE TABLE notification_outbox (
 );
 SQL
 [ $? -eq 0 ] || die "release table for $1"
+if [ "$KID_EXPECTED" = "1" ]; then
+  px -d "$1" >/dev/null 2>&1 <<SQL
+ALTER TABLE notification_outbox
+  ADD COLUMN recipient_contact_hash_kid TEXT,
+  ADD CONSTRAINT notification_outbox_hash_kid_shape_chk
+    CHECK (recipient_contact_hash_kid IS NULL
+        OR recipient_contact_hash_kid ~ '^[0-9a-f]{32}$');
+SQL
+  [ $? -eq 0 ] || die "release table kid column for $1"
+fi
 }
 
 STRONG_S="subject !~ '[0-9]{8,}' AND subject !~ '[0-9][0-9\\-._() ]{10,}[0-9]'"
@@ -543,6 +563,14 @@ sql_versions=$(sed -n '/expected_version(version) AS (/,/^)/p' "$SUT" | grep -oE
 mig_constraints=$(grep -oE 'CONSTRAINT notification_outbox_[a-z_]+' "$MIG_DIR/0006_notifications.sql" | awk '{print $2}' | sort -u)
 mig_columns=$(sed -n '/CREATE TABLE IF NOT EXISTS notification_outbox/,/^);/p' "$MIG_DIR/0006_notifications.sql" \
   | grep -E '^[[:space:]]+[a-z_]+[[:space:]]' | awk '{print $1}' | grep -v '^CONSTRAINT$' | sort -u)
+if [ "$KID_EXPECTED" = "1" ]; then
+  # Slice 2 (0025) adds the kid column + shape constraint after 0006;
+  # the migration-side inventory must include them or M compares the
+  # regional contract against a pre-0025 shape.
+  mig_constraints=$(printf '%s\n%s\n' "$mig_constraints" \
+    "$(grep -oE 'CONSTRAINT notification_outbox_[a-z_]+' "$MIG_DIR/0025_medical_records_encryption.sql" | awk '{print $2}')" | sort -u)
+  mig_columns=$(printf '%s\n%s\n' "$mig_columns" "recipient_contact_hash_kid" | sort -u)
+fi
 mig_versions=$(ls "$MIG_DIR" | grep -oE '^[0-9]{4}' | sed 's/^0*//' | sort -n -u | tr '\n' ' ')
 # Count of files matching the four-digit pattern variant A actually applies.
 # If a migration is ever named outside that pattern, variant A would silently
