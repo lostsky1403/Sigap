@@ -279,14 +279,31 @@ func (h *PatientHandler) ClaimAppointment(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// Fase 3 slice 3: the claim proof (code + phone, verified above)
+	// is also the proof that links this appointment to its patients
+	// row. Resolve-or-mint that row from the PROVEN phone and the
+	// stored display name, and stamp patient_id in the same atomic
+	// update that stamps patient_account_id — the two FKs on one row
+	// are the proven app_users↔patients link; there is no direct
+	// app_users.patient_id and no email/name guessing anywhere.
+	// COALESCE keeps an already-linked patient_id untouched.
+	patientID, err := upsertPatientByPhone(ctx, h.pool, resolved.PatientName, phone)
+	if err != nil {
+		slog.Error("claim patient upsert failed", "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "Gagal menautkan janji temu.")
+		return
+	}
+
 	// Atomic claim: the IS NULL guard is what makes two concurrent
 	// claims serialize — the second UPDATE matches zero rows and falls
 	// through to the 409 below instead of stealing the appointment.
 	ct, err := h.pool.Exec(ctx,
 		`UPDATE appointments
-		 SET patient_account_id = $1, updated_at = NOW()
+		 SET patient_account_id = $1,
+		     patient_id = COALESCE(patient_id, $3),
+		     updated_at = NOW()
 		 WHERE id = $2 AND patient_account_id IS NULL`,
-		accountID, claimed.ID)
+		accountID, claimed.ID, patientID)
 	if err != nil {
 		slog.Error("claim update failed", "err", err.Error())
 		writeError(w, http.StatusInternalServerError, "Gagal menautkan janji temu.")
@@ -299,6 +316,18 @@ func (h *PatientHandler) ClaimAppointment(w http.ResponseWriter, r *http.Request
 		h.logPatientEvent(r, "appointment.claim.denied", "denied", "claim-race-lost", "appointment", claimed.ID, claimed.FacilityID)
 		writeError(w, http.StatusConflict, "Janji temu ini sudah terdaftar pada akun lain.")
 		return
+	}
+
+	// The consent ledger row for this appointment gets the same
+	// proven patient link (guarded NULL-only, so a backfilled or
+	// booking-time link is never re-pointed). A failure here does not
+	// undo the claim: the operator backfill converges the consent row
+	// by blind index, and the log line names the residue.
+	if _, err := h.pool.Exec(ctx,
+		`UPDATE patient_consents SET patient_id = $1
+		 WHERE appointment_id = $2 AND patient_id IS NULL`,
+		patientID, claimed.ID); err != nil {
+		slog.Error("claim consent patient link failed; backfill will converge", "err", err.Error())
 	}
 
 	h.logPatientEvent(r, "appointment.claimed", "ok", "claim-linked", "appointment", claimed.ID, claimed.FacilityID)

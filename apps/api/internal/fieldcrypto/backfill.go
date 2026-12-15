@@ -378,6 +378,14 @@ type VerifyReport struct {
 	// residual exposure; it only falls when rows are rehashed from a
 	// source or deleted.
 	LegacyNotifyHashes int
+	// Identity is the patient_id link state (Fase 3 slice 3, 0026):
+	// linked / ambiguous / no-match / no-blind per table, plus
+	// duplicate patient blind indexes. Reported, never blocking, for
+	// the same reason as LegacyNotifyHashes: an ambiguous or
+	// no-match row legitimately stays patient_id NULL, and blocking
+	// the deploy on it would brick the upgrade without linking
+	// anything. OK() deliberately ignores it.
+	Identity IdentityCounts
 }
 
 // OK reports whether the database is safe to serve with the new API:
@@ -405,6 +413,11 @@ func (r *Keyring) Verify(ctx context.Context, pool *pgxpool.Pool) (VerifyReport,
 	).Scan(&report.LegacyNotifyHashes); err != nil {
 		return report, fmt.Errorf("fieldcrypto: verify legacy notify hash count: %w", err)
 	}
+	identity, err := CountIdentityLinks(ctx, pool)
+	if err != nil {
+		return report, err
+	}
+	report.Identity = identity
 	for _, ts := range backfillTables {
 		for _, f := range ts.fields {
 			var n int

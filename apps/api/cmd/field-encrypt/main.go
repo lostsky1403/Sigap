@@ -11,9 +11,13 @@
 //	field-encrypt backfill [-reencrypt]
 //	    Seal legacy plaintext in patients / appointments /
 //	    medical_records / patient_consents and null it, row by row,
-//	    only after each ciphertext is verified decryptable, then
-//	    rehash legacy plain-SHA-256 notification contact hashes where
-//	    a source contact provably survives. Idempotent and resumable.
+//	    only after each ciphertext is verified decryptable, rehash
+//	    legacy plain-SHA-256 notification contact hashes where a
+//	    source contact provably survives, then link patient_id
+//	    (0026) on appointments / medical_records / patient_consents
+//	    rows whose phone blind index matches exactly one patient —
+//	    ambiguous and no-match rows stay NULL, counted, never
+//	    guessed. Idempotent and resumable.
 //	    -reencrypt also re-seals rows under a retired kid onto the
 //	    active key and rewrites their blind indexes (rotation).
 //	    Needs DATABASE_URL (or SIGAP_DATABASE_URL) and
@@ -22,7 +26,10 @@
 //	field-encrypt verify
 //	    Prove the database is safe to serve: zero plaintext remaining,
 //	    every envelope decrypts, every blind index matches its value.
-//	    Exit 1 when any check fails. Run before starting the new API.
+//	    Also reports the patient_id link state (linked / ambiguous /
+//	    no-match / no-blind per table) without blocking on it.
+//	    Exit 1 when any blocking check fails. Run before starting
+//	    the new API.
 //
 // Exit codes: 0 ok, 1 verification failed, 2 usage/connection error.
 // Key material and patient values are never printed or logged; reports
@@ -151,14 +158,61 @@ func cmdBackfill(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "sealed rows stay sealed; fix the cause and re-run (idempotent)")
 		return 2
 	}
+	// Slice 3: link patient_id where the phone blind index matches
+	// exactly one patient. Runs after sealing so every row that can
+	// carry a blind index does; ambiguous/no-match rows stay NULL.
+	link, err := fieldcrypto.LinkPatients(ctx, pool)
+	if err != nil {
+		fmt.Fprintf(stderr, "field-encrypt backfill: %v\n", err)
+		fmt.Fprintln(stderr, "sealed/linked rows stay as they are; fix the cause and re-run (idempotent)")
+		return 2
+	}
 	fmt.Fprintf(stdout, "backfill complete: patients=%d appointments=%d medical_records=%d consents=%d reencrypted=%d skipped=%d notify_rehashed=%d notify_legacy_remaining=%d active_kid=%s\n",
 		report.PatientsSealed, report.AppointmentsSealed, report.MedicalRecordsSealed, report.ConsentsSealed,
 		report.RowsReencrypted, report.RowsSkipped,
 		rehash.Rehashed, rehash.LegacyRemaining, ring.ActiveKID())
+	printIdentityCounts(stdout, link.After)
+	fmt.Fprintf(stdout, "patient_id newly linked: appointments=%d medical_records=%d consents=%d\n",
+		link.AppointmentsLinked, link.MedicalRecordsLinked, link.ConsentsLinked)
 	if rehash.LegacyRemaining > 0 {
 		fmt.Fprintf(stderr, "warning: %d notification row(s) keep a legacy plain-SHA-256 contact hash (no surviving source); they stay guessable from a dump until deleted — see docs/operations/field-encryption.md\n", rehash.LegacyRemaining)
 	}
+	warnIdentity(stderr, link.After)
 	return 0
+}
+
+// printIdentityCounts renders the patient_id link state, counts only.
+func printIdentityCounts(stdout io.Writer, c fieldcrypto.IdentityCounts) {
+	fmt.Fprintf(stdout, "patient_id linked: appointments=%d medical_records=%d consents=%d\n",
+		c.Appointments.Linked, c.MedicalRecords.Linked, c.Consents.Linked)
+	fmt.Fprintf(stdout, "patient_id unlinked: appointments_linkable=%d appointments_ambiguous=%d appointments_no_match=%d appointments_no_blind=%d medical_records_linkable=%d medical_records_ambiguous=%d medical_records_no_match=%d medical_records_no_blind=%d consents_linkable=%d consents_ambiguous=%d consents_no_match=%d consents_no_blind=%d duplicate_patient_blinds=%d\n",
+		c.Appointments.Linkable, c.Appointments.Ambiguous, c.Appointments.NoMatch, c.Appointments.NoBlind,
+		c.MedicalRecords.Linkable, c.MedicalRecords.Ambiguous, c.MedicalRecords.NoMatch, c.MedicalRecords.NoBlind,
+		c.Consents.Linkable, c.Consents.Ambiguous, c.Consents.NoMatch, c.Consents.NoBlind,
+		c.DuplicatePatientBlinds)
+}
+
+// warnIdentity states the unlinked residue plainly. It is expected
+// state, not failure: ambiguous rows need the operator duplicate
+// procedure, no-match rows resolve when the person next books or
+// checks in, and neither is ever guessed onto a patient record.
+func warnIdentity(stderr io.Writer, c fieldcrypto.IdentityCounts) {
+	ambiguous := c.Appointments.Ambiguous + c.MedicalRecords.Ambiguous + c.Consents.Ambiguous
+	noMatch := c.Appointments.NoMatch + c.MedicalRecords.NoMatch + c.Consents.NoMatch
+	noBlind := c.Appointments.NoBlind + c.MedicalRecords.NoBlind + c.Consents.NoBlind
+	if ambiguous > 0 || c.DuplicatePatientBlinds > 0 {
+		fmt.Fprintf(stderr, "warning: %d row(s) match more than one patient by phone blind index (%d duplicate patient blind index(es)); left patient_id NULL — resolve via the duplicate procedure in docs/operations/field-encryption.md, never by guessing\n", ambiguous, c.DuplicatePatientBlinds)
+	}
+	if noMatch > 0 {
+		fmt.Fprintf(stderr, "note: %d row(s) match no patient by phone blind index; left patient_id NULL until the person books/checks in/claims through a write path that mints and links the patient\n", noMatch)
+	}
+	linkable := c.Appointments.Linkable + c.MedicalRecords.Linkable + c.Consents.Linkable
+	if linkable > 0 {
+		fmt.Fprintf(stderr, "note: %d row(s) match exactly one patient but are not linked yet; run field-encrypt backfill to link them\n", linkable)
+	}
+	if noBlind > 0 {
+		fmt.Fprintf(stderr, "warning: %d row(s) carry no phone blind index; the seal backfill has not reached them — re-run backfill before trusting the link counts\n", noBlind)
+	}
 }
 
 func cmdVerify(args []string, stdout, stderr io.Writer) int {
@@ -193,6 +247,8 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "rows_checked=%d undecryptable=%d blind_mismatch=%d legacy_notify_hashes=%d active_kid=%s\n",
 		report.RowsChecked, report.Undecryptable, report.BlindMismatch, report.LegacyNotifyHashes, ring.ActiveKID())
+	printIdentityCounts(stdout, report.Identity)
+	warnIdentity(stderr, report.Identity)
 	if report.LegacyNotifyHashes > 0 {
 		fmt.Fprintf(stderr, "warning: %d notification row(s) keep a legacy plain-SHA-256 contact hash (no surviving source); reported, not blocking — see docs/operations/field-encryption.md\n", report.LegacyNotifyHashes)
 	}

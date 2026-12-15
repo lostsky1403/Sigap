@@ -115,6 +115,7 @@ type appointmentCandidate struct {
 	OwnerAccountID  *string
 	CheckinCode     string // decrypted stored code, canonical spelling
 	PatientPhone    string // decrypted stored phone
+	PatientName     string // decrypted stored display name
 	AppointmentTime time.Time
 	QueueNumber     *int
 	QueueFormatted  *string
@@ -129,7 +130,15 @@ type appointmentCandidate struct {
 // first lookup under the wrong key errors with the cause named (kids
 // only, never values). table/column are internal constants, never
 // request input.
-func checkBlindKidsCovered(ctx context.Context, pool *pgxpool.Pool, ring *fieldcrypto.Keyring, table, column string) error {
+// rowQuerier is satisfied by both *pgxpool.Pool and pgx.Tx, so the
+// patient upsert can run inside the booking transaction (slice 3:
+// the appointment, its consent and the patients row they point at
+// commit or roll back together) as well as standalone.
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func checkBlindKidsCovered(ctx context.Context, pool rowQuerier, ring *fieldcrypto.Keyring, table, column string) error {
 	var uncovered bool
 	err := pool.QueryRow(ctx, fmt.Sprintf(`
 		SELECT EXISTS (
@@ -167,6 +176,7 @@ func resolveAppointmentByCode(ctx context.Context, pool *pgxpool.Pool, code stri
 	rows, err := pool.Query(ctx, `
 		SELECT a.id, a.facility_id, f.name, su.name, a.status, a.patient_account_id,
 		       a.checkin_code, a.checkin_code_enc, a.patient_phone, a.patient_phone_enc,
+		       a.patient_display_name, a.patient_display_name_enc,
 		       a.appointment_time, qt.queue_number, qt.formatted_number, qt.status
 		FROM appointments a
 		JOIN facilities f ON f.id = a.facility_id
@@ -184,10 +194,11 @@ func resolveAppointmentByCode(ctx context.Context, pool *pgxpool.Pool, code stri
 	var exact, foldedMatches []*appointmentCandidate
 	for rows.Next() {
 		var c appointmentCandidate
-		var codePlain, codeEnc, phonePlain, phoneEnc *string
+		var codePlain, codeEnc, phonePlain, phoneEnc, namePlain, nameEnc *string
 		var queueStatus *string
 		if err := rows.Scan(&c.ID, &c.FacilityID, &c.FacilityName, &c.ServiceUnitName,
 			&c.Status, &c.OwnerAccountID, &codePlain, &codeEnc, &phonePlain, &phoneEnc,
+			&namePlain, &nameEnc,
 			&c.AppointmentTime, &c.QueueNumber, &c.QueueFormatted, &queueStatus); err != nil {
 			return nil, err
 		}
@@ -202,6 +213,11 @@ func resolveAppointmentByCode(ctx context.Context, pool *pgxpool.Pool, code stri
 			return nil, err
 		}
 		c.PatientPhone = storedPhone
+		storedName, err := decField("appointments", "patient_display_name", nameEnc, namePlain)
+		if err != nil {
+			return nil, err
+		}
+		c.PatientName = storedName
 		if strings.EqualFold(storedCode, code) {
 			exact = append(exact, &c)
 		} else if fieldcrypto.FoldCheckinCode(storedCode) == folded {
@@ -241,7 +257,7 @@ func resolveAppointmentByCode(ctx context.Context, pool *pgxpool.Pool, code stri
 // plaintext fallback for pre-backfill rows in any historical phone
 // spelling. The insert's ON CONFLICT arbitrates same-kid races on the
 // partial unique blind index.
-func upsertPatientByPhone(ctx context.Context, pool *pgxpool.Pool, fullName, canonicalPhone string) (string, error) {
+func upsertPatientByPhone(ctx context.Context, pool rowQuerier, fullName, canonicalPhone string) (string, error) {
 	ring, err := fieldRing()
 	if err != nil {
 		return "", err
