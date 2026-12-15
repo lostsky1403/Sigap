@@ -3,6 +3,7 @@ package fieldcrypto
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,6 +48,16 @@ func TestEnvelope_Vector(t *testing.T) {
 	plain, err := ring.Decrypt("patients", "phone", env)
 	if err != nil || plain != "+6281234567890" {
 		t.Fatalf("vector decrypt = %q, %v", plain, err)
+	}
+	// Slice 2: notification contact hash over the normalised local
+	// digits (notification.normaliseForHash form), notify subkey.
+	const wantContactHash = "38d2837a3404723399176f7ece1c6189458fb379eb06e69c0ed20cec71562a1c"
+	hash, kid := ring.ContactHash("81234567890")
+	if kid != wantKID {
+		t.Fatalf("contact hash kid = %s, want %s", kid, wantKID)
+	}
+	if got := hex.EncodeToString(hash); got != wantContactHash {
+		t.Fatalf("contact hash = %s, want %s", got, wantContactHash)
 	}
 }
 

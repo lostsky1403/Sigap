@@ -10,8 +10,10 @@
 //
 //	field-encrypt backfill [-reencrypt]
 //	    Seal legacy plaintext in patients / appointments /
-//	    patient_consents and null it, row by row, only after each
-//	    ciphertext is verified decryptable. Idempotent and resumable.
+//	    medical_records / patient_consents and null it, row by row,
+//	    only after each ciphertext is verified decryptable, then
+//	    rehash legacy plain-SHA-256 notification contact hashes where
+//	    a source contact provably survives. Idempotent and resumable.
 //	    -reencrypt also re-seals rows under a retired kid onto the
 //	    active key and rewrites their blind indexes (rotation).
 //	    Needs DATABASE_URL (or SIGAP_DATABASE_URL) and
@@ -39,6 +41,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sigap/sigap/apps/api/internal/fieldcrypto"
+	"github.com/sigap/sigap/apps/api/internal/notification"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -142,9 +145,19 @@ func cmdBackfill(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "rows sealed before the failure stay sealed; fix the cause and re-run (idempotent)")
 		return 2
 	}
-	fmt.Fprintf(stdout, "backfill complete: patients=%d appointments=%d consents=%d reencrypted=%d skipped=%d active_kid=%s\n",
-		report.PatientsSealed, report.AppointmentsSealed, report.ConsentsSealed,
-		report.RowsReencrypted, report.RowsSkipped, ring.ActiveKID())
+	rehash, err := notification.RehashLegacyContactHashes(ctx, pool, ring)
+	if err != nil {
+		fmt.Fprintf(stderr, "field-encrypt backfill: %v\n", err)
+		fmt.Fprintln(stderr, "sealed rows stay sealed; fix the cause and re-run (idempotent)")
+		return 2
+	}
+	fmt.Fprintf(stdout, "backfill complete: patients=%d appointments=%d medical_records=%d consents=%d reencrypted=%d skipped=%d notify_rehashed=%d notify_legacy_remaining=%d active_kid=%s\n",
+		report.PatientsSealed, report.AppointmentsSealed, report.MedicalRecordsSealed, report.ConsentsSealed,
+		report.RowsReencrypted, report.RowsSkipped,
+		rehash.Rehashed, rehash.LegacyRemaining, ring.ActiveKID())
+	if rehash.LegacyRemaining > 0 {
+		fmt.Fprintf(stderr, "warning: %d notification row(s) keep a legacy plain-SHA-256 contact hash (no surviving source); they stay guessable from a dump until deleted — see docs/operations/field-encryption.md\n", rehash.LegacyRemaining)
+	}
 	return 0
 }
 
@@ -178,8 +191,11 @@ func cmdVerify(args []string, stdout, stderr io.Writer) int {
 	for _, col := range cols {
 		fmt.Fprintf(stdout, "plaintext %s = %d\n", col, report.PlaintextRemaining[col])
 	}
-	fmt.Fprintf(stdout, "rows_checked=%d undecryptable=%d blind_mismatch=%d active_kid=%s\n",
-		report.RowsChecked, report.Undecryptable, report.BlindMismatch, ring.ActiveKID())
+	fmt.Fprintf(stdout, "rows_checked=%d undecryptable=%d blind_mismatch=%d legacy_notify_hashes=%d active_kid=%s\n",
+		report.RowsChecked, report.Undecryptable, report.BlindMismatch, report.LegacyNotifyHashes, ring.ActiveKID())
+	if report.LegacyNotifyHashes > 0 {
+		fmt.Fprintf(stderr, "warning: %d notification row(s) keep a legacy plain-SHA-256 contact hash (no surviving source); reported, not blocking — see docs/operations/field-encryption.md\n", report.LegacyNotifyHashes)
+	}
 	if !report.OK() {
 		fmt.Fprintln(stderr, "field-encrypt verify: FAILED — do not start the new API against this database yet")
 		return 1

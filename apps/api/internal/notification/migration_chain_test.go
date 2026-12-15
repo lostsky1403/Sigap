@@ -2,7 +2,7 @@ package notification
 
 // Fresh-chain migration tests. The historical 0011 transition tests in
 // migration_transition_test.go deliberately stage only 0001..0011; these tests
-// cover the CURRENT 0001..0024 chain through the real runner, its version-only
+// cover the CURRENT 0001..0025 chain through the real runner, its version-only
 // ledger, checksum recording, ordering and idempotency.
 //
 // Requires DATABASE_URL (a server connection with CREATEDB); skips when unset.
@@ -24,16 +24,16 @@ import (
 // already-applied migration fails this suite even if the runner (which is
 // version-only) would skip it on an existing database.
 var expectedAppliedChecksums = map[string]string{
-	"0001_init.sql":                                "1481fe8af216b2512c4d4b047a7b0e7741c0801ac8c6e8149354fe0baf756dad",
-	"0002_medical_records.sql":                     "bf7dc24edab9c01e3787cffa59e080451460f66aa900a10e420d92989b7a8d03",
-	"0003_identity_rbac.sql":                       "17296851b6b9be15308c679518e93a4083152da68e6ee653c82879d187d7d2c2",
-	"0004_audit_events.sql":                        "97880eb1f40c476061e3c4d296a0910fc2819b8a13084773b0dbbd8525727483",
-	"0005_appointments.sql":                        "a9e2bf2e2fc5f18bfc88fb6c0dd97bde5e03f78fc5290b1e57587a8263682fc1",
-	"0006_notifications.sql":                       "1389698344dff1f868c3ccea16f2f3c3fb6807a033699670994b03d2bf627119",
-	"0007_checkin_constraints.sql":                 "cbd9865c4c1d3e2e389893aa449b244d55395691befbfe6cb421c3b63ab46e8d",
-	"0008_identity_subject.sql":                    "016c9092b868cff0fae6062ff117598da7194f1218af930ef99192efdbed7f03",
-	"0009_user_roles_lifecycle.sql":                "b7b5d0a043ba4499d6bd5a3f80c94d2c8de956c05d8a806e7b83c331642055f6",
-	"0010_demo_notes_column.sql":                   "154a433dc6d2e9938d791e694de08118b44352ace0dce7bbe698226a3ac9c881",
+	"0001_init.sql":                                  "1481fe8af216b2512c4d4b047a7b0e7741c0801ac8c6e8149354fe0baf756dad",
+	"0002_medical_records.sql":                       "bf7dc24edab9c01e3787cffa59e080451460f66aa900a10e420d92989b7a8d03",
+	"0003_identity_rbac.sql":                         "17296851b6b9be15308c679518e93a4083152da68e6ee653c82879d187d7d2c2",
+	"0004_audit_events.sql":                          "97880eb1f40c476061e3c4d296a0910fc2819b8a13084773b0dbbd8525727483",
+	"0005_appointments.sql":                          "a9e2bf2e2fc5f18bfc88fb6c0dd97bde5e03f78fc5290b1e57587a8263682fc1",
+	"0006_notifications.sql":                         "1389698344dff1f868c3ccea16f2f3c3fb6807a033699670994b03d2bf627119",
+	"0007_checkin_constraints.sql":                   "cbd9865c4c1d3e2e389893aa449b244d55395691befbfe6cb421c3b63ab46e8d",
+	"0008_identity_subject.sql":                      "016c9092b868cff0fae6062ff117598da7194f1218af930ef99192efdbed7f03",
+	"0009_user_roles_lifecycle.sql":                  "b7b5d0a043ba4499d6bd5a3f80c94d2c8de956c05d8a806e7b83c331642055f6",
+	"0010_demo_notes_column.sql":                     "154a433dc6d2e9938d791e694de08118b44352ace0dce7bbe698226a3ac9c881",
 	"0011_notification_outbox_phone_constraints.sql": "3568a910fed6a4e73baedeed093924cf8850597dd4bc7c0884fe1c740373d0b2",
 }
 
@@ -47,11 +47,11 @@ func sha256File(t *testing.T, path string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// TestFreshMigrationChain_0024 verifies that the real runner applies every
-// migration 0001..0024 exactly once in forward order, records the correct
+// TestFreshMigrationChain_0025 verifies that the real runner applies every
+// migration 0001..0025 exactly once in forward order, records the correct
 // checksum, is idempotent on re-run, and that the previously applied 0001..0011
 // files are byte-for-byte the canonical versions.
-func TestFreshMigrationChain_0024(t *testing.T) {
+func TestFreshMigrationChain_0025(t *testing.T) {
 	pool := migPool(t)
 	ctx := context.Background()
 
@@ -63,8 +63,8 @@ func TestFreshMigrationChain_0024(t *testing.T) {
 	if err != nil {
 		t.Fatalf("discover migrations: %v", err)
 	}
-	if len(migrations) != 24 {
-		t.Fatalf("expected 24 migrations in the chain, got %d", len(migrations))
+	if len(migrations) != 25 {
+		t.Fatalf("expected 25 migrations in the chain, got %d", len(migrations))
 	}
 	for i, m := range migrations {
 		if m.Version != i+1 {
@@ -76,8 +76,8 @@ func TestFreshMigrationChain_0024(t *testing.T) {
 	if err != nil {
 		t.Fatalf("apply full chain: %v", err)
 	}
-	if n != 24 {
-		t.Fatalf("expected 24 newly applied migrations, got %d", n)
+	if n != 25 {
+		t.Fatalf("expected 25 newly applied migrations, got %d", n)
 	}
 
 	var count int
@@ -85,11 +85,11 @@ func TestFreshMigrationChain_0024(t *testing.T) {
 	var outOfOrder int
 	if err := pool.QueryRow(ctx,
 		`SELECT count(*), count(DISTINCT version),
-		        count(*) FILTER (WHERE version < 1 OR version > 24)::int
+		        count(*) FILTER (WHERE version < 1 OR version > 25)::int
 		   FROM schema_migrations`).Scan(&count, &distinct, &outOfOrder); err != nil {
 		t.Fatalf("read ledger: %v", err)
 	}
-	if count != 24 || distinct != 24 || outOfOrder != 0 {
+	if count != 25 || distinct != 25 || outOfOrder != 0 {
 		t.Fatalf("ledger wrong: rows=%d distinct=%d out-of-range=%d", count, distinct, outOfOrder)
 	}
 
@@ -124,8 +124,8 @@ func TestFreshMigrationChain_0024(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&after); err != nil {
 		t.Fatalf("re-read ledger: %v", err)
 	}
-	if after != 24 {
-		t.Fatalf("ledger changed on re-run: %d rows, want 24", after)
+	if after != 25 {
+		t.Fatalf("ledger changed on re-run: %d rows, want 25", after)
 	}
 
 	// Schema compatibility: the objects introduced by 0012..0014 are present,
@@ -267,6 +267,36 @@ func TestFreshMigrationChain_0024(t *testing.T) {
 		      OR (table_name='appointments' AND column_name IN ('patient_display_name','patient_phone','checkin_code'))
 		      OR (table_name='patient_consents' AND column_name='patient_phone'))`).Scan(&plaintextNullable); err != nil || plaintextNullable != 6 {
 		t.Fatalf("plaintext nullable probe failed: columns=%d err=%v (want 6 after 0024)", plaintextNullable, err)
+	}
+	// 0025 adds Fase 3 slice 2: medical_records sealed phone + blind
+	// index (plaintext nullable, plaintext phone index replaced), and
+	// the notification hash kid column (NULL = legacy plain SHA-256).
+	// No permission keys.
+	var mrCols, mrNullable, mrBlindIdx, mrPlainIdx, kidCols int
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM information_schema.columns
+		  WHERE table_name='medical_records'
+		    AND column_name IN ('patient_phone_enc','patient_phone_blind')`).Scan(&mrCols); err != nil || mrCols != 2 {
+		t.Fatalf("medical_records sealed column probe failed: columns=%d err=%v (want 2 after 0025)", mrCols, err)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM information_schema.columns
+		  WHERE table_name='medical_records' AND column_name='patient_phone'
+		    AND is_nullable='YES'`).Scan(&mrNullable); err != nil || mrNullable != 1 {
+		t.Fatalf("medical_records.patient_phone nullable probe failed: columns=%d err=%v (want 1 after 0025)", mrNullable, err)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM pg_indexes WHERE indexname='idx_medical_records_phone_blind_time'`).Scan(&mrBlindIdx); err != nil || mrBlindIdx != 1 {
+		t.Fatalf("medical blind index probe failed: indexes=%d err=%v (want 1 after 0025)", mrBlindIdx, err)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM pg_indexes WHERE indexname='idx_medical_records_phone_time'`).Scan(&mrPlainIdx); err != nil || mrPlainIdx != 0 {
+		t.Fatalf("medical plaintext index must be gone: indexes=%d err=%v (want 0 after 0025)", mrPlainIdx, err)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM information_schema.columns
+		  WHERE table_name='notification_outbox' AND column_name='recipient_contact_hash_kid'`).Scan(&kidCols); err != nil || kidCols != 1 {
+		t.Fatalf("notification hash kid column probe failed: columns=%d err=%v (want 1 after 0025)", kidCols, err)
 	}
 }
 

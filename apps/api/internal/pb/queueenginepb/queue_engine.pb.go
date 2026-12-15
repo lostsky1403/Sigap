@@ -104,11 +104,19 @@ type PatientInfo struct {
 	// patient columns. full_name/phone above remain for validation and
 	// for the medical-record checksum input (slice 2); they are not
 	// persisted by the engine when the sealed form is present.
-	FullNameEnc   *string `protobuf:"bytes,5,opt,name=full_name_enc,json=fullNameEnc,proto3,oneof" json:"full_name_enc,omitempty"`
-	PhoneEnc      *string `protobuf:"bytes,6,opt,name=phone_enc,json=phoneEnc,proto3,oneof" json:"phone_enc,omitempty"`
-	PhoneBlind    *string `protobuf:"bytes,7,opt,name=phone_blind,json=phoneBlind,proto3,oneof" json:"phone_blind,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	FullNameEnc *string `protobuf:"bytes,5,opt,name=full_name_enc,json=fullNameEnc,proto3,oneof" json:"full_name_enc,omitempty"`
+	PhoneEnc    *string `protobuf:"bytes,6,opt,name=phone_enc,json=phoneEnc,proto3,oneof" json:"phone_enc,omitempty"`
+	PhoneBlind  *string `protobuf:"bytes,7,opt,name=phone_blind,json=phoneBlind,proto3,oneof" json:"phone_blind,omitempty"`
+	// Fase 3 slice 2: the medical_records visit row gets its own sealed
+	// phone (AAD medical_records|patient_phone, so the patients envelope
+	// cannot be replayed into it) plus the same phone blind index. When
+	// present the engine writes NO plaintext patient_phone; a partial
+	// pair is refused. Absent (pre-slice caller) keeps the legacy
+	// plaintext insert, which the operator backfill then seals.
+	MedicalPhoneEnc   *string `protobuf:"bytes,8,opt,name=medical_phone_enc,json=medicalPhoneEnc,proto3,oneof" json:"medical_phone_enc,omitempty"`
+	MedicalPhoneBlind *string `protobuf:"bytes,9,opt,name=medical_phone_blind,json=medicalPhoneBlind,proto3,oneof" json:"medical_phone_blind,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *PatientInfo) Reset() {
@@ -186,6 +194,20 @@ func (x *PatientInfo) GetPhoneEnc() string {
 func (x *PatientInfo) GetPhoneBlind() string {
 	if x != nil && x.PhoneBlind != nil {
 		return *x.PhoneBlind
+	}
+	return ""
+}
+
+func (x *PatientInfo) GetMedicalPhoneEnc() string {
+	if x != nil && x.MedicalPhoneEnc != nil {
+		return *x.MedicalPhoneEnc
+	}
+	return ""
+}
+
+func (x *PatientInfo) GetMedicalPhoneBlind() string {
+	if x != nil && x.MedicalPhoneBlind != nil {
+		return *x.MedicalPhoneBlind
 	}
 	return ""
 }
@@ -291,7 +313,7 @@ const file_sigap_queue_engine_proto_rawDesc = "" +
 	"\vfacility_id\x18\x01 \x01(\tR\n" +
 	"facilityId\x129\n" +
 	"\apatient\x18\x02 \x01(\v2\x1f.sigap.queue_engine.PatientInfoR\apatient\x12A\n" +
-	"\x1dcheck_in_existing_appointment\x18\x03 \x01(\bR\x1acheckInExistingAppointment\"\xc4\x02\n" +
+	"\x1dcheck_in_existing_appointment\x18\x03 \x01(\bR\x1acheckInExistingAppointment\"\xd8\x03\n" +
 	"\vPatientInfo\x12\x1b\n" +
 	"\tfull_name\x18\x01 \x01(\tR\bfullName\x12\x14\n" +
 	"\x05phone\x18\x02 \x01(\tR\x05phone\x12\x1b\n" +
@@ -300,13 +322,17 @@ const file_sigap_queue_engine_proto_rawDesc = "" +
 	"\rfull_name_enc\x18\x05 \x01(\tH\x02R\vfullNameEnc\x88\x01\x01\x12 \n" +
 	"\tphone_enc\x18\x06 \x01(\tH\x03R\bphoneEnc\x88\x01\x01\x12$\n" +
 	"\vphone_blind\x18\a \x01(\tH\x04R\n" +
-	"phoneBlind\x88\x01\x01B\t\n" +
+	"phoneBlind\x88\x01\x01\x12/\n" +
+	"\x11medical_phone_enc\x18\b \x01(\tH\x05R\x0fmedicalPhoneEnc\x88\x01\x01\x123\n" +
+	"\x13medical_phone_blind\x18\t \x01(\tH\x06R\x11medicalPhoneBlind\x88\x01\x01B\t\n" +
 	"\a_genderB\x10\n" +
 	"\x0e_date_of_birthB\x10\n" +
 	"\x0e_full_name_encB\f\n" +
 	"\n" +
 	"_phone_encB\x0e\n" +
-	"\f_phone_blind\"\xa6\x02\n" +
+	"\f_phone_blindB\x14\n" +
+	"\x12_medical_phone_encB\x16\n" +
+	"\x14_medical_phone_blind\"\xa6\x02\n" +
 	"\x15GenerateQueueResponse\x12\x1b\n" +
 	"\tticket_id\x18\x01 \x01(\tR\bticketId\x12)\n" +
 	"\x10formatted_number\x18\x02 \x01(\tR\x0fformattedNumber\x12\x16\n" +

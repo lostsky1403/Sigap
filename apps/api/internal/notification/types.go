@@ -2,7 +2,8 @@
 // foundation. It is privacy-first by construction:
 //
 //   - The raw patient contact is consumed transiently by Enqueue, used to
-//     compute a deterministic SHA-256 hash and a masked representation,
+//     compute a deterministic keyed HMAC hash (field-key notify subkey,
+//     Fase 3 slice 2) and a masked representation,
 //     and then discarded. The raw contact is never persisted, never
 //     returned to callers, and never logged.
 //   - The masked representation is the only contact-shape field stored

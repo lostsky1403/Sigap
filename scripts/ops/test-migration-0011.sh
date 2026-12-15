@@ -254,12 +254,17 @@ for f in "$MIG_DIR"/[0-9][0-9][0-9][0-9]_*.sql; do
 done
 [ "$n" -ge 11 ] || die "scenario 1: expected >=11 migration files, applied $n"
 tracking s1
+# Fase 3 slice 2 (0025) adds an eleventh CHECK constraint on
+# notification_outbox (hash kid shape); the fresh-chain count follows
+# the migration set actually applied, not a frozen 10.
+EXP_CONSTRAINTS=10
+[ -f "$MIG_DIR/0025_medical_records_encryption.sql" ] && EXP_CONSTRAINTS=11
 if [ "$(defn s1 notification_outbox_no_raw_phone_in_subject_chk)" = "$EXP_S" ] \
    && [ "$(defn s1 notification_outbox_no_raw_phone_in_body_chk)" = "$EXP_B" ] \
    && [ "$(validated s1 notification_outbox_no_raw_phone_in_subject_chk)" = "t" ] \
    && [ "$(validated s1 notification_outbox_no_raw_phone_in_body_chk)" = "t" ] \
-   && [ "$(nconstraints s1)" = "10" ]; then
-  ok "1-fresh-all-migrations" "10 constraints, both strengthened and validated, 0011 no-op"
+   && [ "$(nconstraints s1)" = "$EXP_CONSTRAINTS" ]; then
+  ok "1-fresh-all-migrations" "$EXP_CONSTRAINTS constraints, both strengthened and validated, 0011 no-op"
 else
   bad "1-fresh-all-migrations" "subj=$(defn s1 notification_outbox_no_raw_phone_in_subject_chk) consts=$(nconstraints s1)"
 fi

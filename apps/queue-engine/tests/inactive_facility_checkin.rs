@@ -73,6 +73,8 @@ fn request(check_in_existing_appointment: bool) -> GenerateQueueRequest {
             full_name_enc: None,
             phone_enc: None,
             phone_blind: None,
+            medical_phone_enc: None,
+            medical_phone_blind: None,
         }),
         check_in_existing_appointment,
     }

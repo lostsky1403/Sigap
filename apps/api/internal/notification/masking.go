@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"regexp"
 	"strings"
+
+	"github.com/sigap/sigap/apps/api/internal/fieldcrypto"
 )
 
 // MaskPhone returns a contact-shape representation of a phone number that
@@ -78,14 +80,25 @@ func MaskEmail(raw string) string {
 	return first + "•••@" + domain
 }
 
-// HashContact returns the SHA-256 of the normalised contact. Normalisation
-// for phones strips non-digits; for emails it lowercases and trims. The
-// returned 32-byte digest is what is stored in
-// notification_outbox.recipient_contact_hash.
-//
-// HashContact is deterministic: the same input always yields the same
-// bytes. This is what makes the hash useful for dedup and idempotency.
-func HashContact(raw string) []byte {
+// KeyedHashContact returns the keyed hash stored in
+// notification_outbox.recipient_contact_hash (Fase 3 slice 2) plus the
+// kid of the field key that produced it, for
+// recipient_contact_hash_kid. The HMAC runs under the field key's
+// dedicated notify subkey (fieldcrypto.Keyring.ContactHash) over the
+// normalised contact, so a database dump alone no longer lets anyone
+// dictionary-attack the small Indonesian phone-number space — the
+// flaw of the plain SHA-256 this replaces. Deterministic under one
+// key, which is what makes it useful for dedup and idempotency.
+func KeyedHashContact(ring *fieldcrypto.Keyring, raw string) (hash []byte, kid string) {
+	return ring.ContactHash(normaliseForHash(raw))
+}
+
+// legacyHashContact is the pre-slice-2 plain SHA-256 of the normalised
+// contact. It exists ONLY so the operator rehash can prove a legacy
+// row's hash really belongs to a surviving source contact before
+// replacing it (see RehashLegacyContactHashes). Never store its output
+// in a new row: unkeyed, it is guessable from any dump.
+func legacyHashContact(raw string) []byte {
 	h := sha256.New()
 	h.Write([]byte(normaliseForHash(raw)))
 	return h.Sum(nil)

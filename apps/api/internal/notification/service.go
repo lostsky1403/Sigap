@@ -3,6 +3,7 @@ package notification
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -10,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sigap/sigap/apps/api/internal/fieldcrypto"
 )
 
 // Service is the outbox-side API. It owns the DB pool and the audit hook;
@@ -93,7 +96,17 @@ func (s *Service) Enqueue(ctx context.Context, in EnqueueInput) (OutboxRow, erro
 	default:
 		mask = MaskPhone(in.RecipientContact)
 	}
-	hash := HashContact(in.RecipientContact)
+	// Fase 3 slice 2: the contact hash is keyed (field-key notify
+	// subkey), never plain SHA-256. A missing/broken field key fails
+	// the enqueue closed — storing a guessable hash to keep a
+	// notification flowing is exactly what this slice removes. The
+	// booking callers already need the key to seal the appointment,
+	// so this adds no new availability coupling there.
+	ring, err := fieldcrypto.FromEnv()
+	if err != nil {
+		return OutboxRow{}, fmt.Errorf("notification: field encryption unavailable for contact hash: %w", err)
+	}
+	hash, hashKID := KeyedHashContact(ring, in.RecipientContact)
 	facilityUUID := uuid.UUID{}
 	if in.FacilityID != nil {
 		facilityUUID = *in.FacilityID
@@ -104,10 +117,11 @@ func (s *Service) Enqueue(ctx context.Context, in EnqueueInput) (OutboxRow, erro
 INSERT INTO notification_outbox
     (facility_id, channel, template_key, subject, body_template,
      recipient_type, recipient_contact_masked, recipient_contact_hash,
+     recipient_contact_hash_kid,
      status, attempt_count, next_attempt_at,
      related_resource_type, related_resource_id,
      created_at, updated_at)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'pending',0,$9,$10,$11,$12,$13)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',0,$10,$11,$12,$13,$14)
 RETURNING id, created_at, updated_at`
 
 	var out OutboxRow
@@ -120,6 +134,7 @@ RETURNING id, created_at, updated_at`
 		string(in.RecipientType),
 		mask,
 		hash,
+		hashKID,
 		now,
 		nullableString(in.RelatedResourceType),
 		nullableString(in.RelatedResourceID),
@@ -127,7 +142,43 @@ RETURNING id, created_at, updated_at`
 		now,
 	).Scan(&out.ID, &out.CreatedAt, &out.UpdatedAt)
 	if err != nil {
-		return OutboxRow{}, err
+		// Pre-0025 schema (the historical 0011 transition fixture
+		// enqueues against exactly that): the kid column does not
+		// exist yet (42703). Retry without it — the hash itself is
+		// still keyed, only its kid label is unrecorded, the same
+		// grandfathering the consent gate applies to a missing
+		// ledger table. On a migrated database this never fires.
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "42703" {
+			return OutboxRow{}, err
+		}
+		const legacyInsertSQL = `
+INSERT INTO notification_outbox
+    (facility_id, channel, template_key, subject, body_template,
+     recipient_type, recipient_contact_masked, recipient_contact_hash,
+     status, attempt_count, next_attempt_at,
+     related_resource_type, related_resource_id,
+     created_at, updated_at)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'pending',0,$9,$10,$11,$12,$13)
+RETURNING id, created_at, updated_at`
+		err = s.pool.QueryRow(ctx, legacyInsertSQL,
+			nullableUUID(facilityUUID),
+			string(in.Channel),
+			in.TemplateKey,
+			in.Subject,
+			in.BodyTemplate,
+			string(in.RecipientType),
+			mask,
+			hash,
+			now,
+			nullableString(in.RelatedResourceType),
+			nullableString(in.RelatedResourceID),
+			now,
+			now,
+		).Scan(&out.ID, &out.CreatedAt, &out.UpdatedAt)
+		if err != nil {
+			return OutboxRow{}, err
+		}
 	}
 
 	out.FacilityID = in.FacilityID

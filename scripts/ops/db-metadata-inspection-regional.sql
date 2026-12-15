@@ -1,6 +1,6 @@
--- REGIONAL variant of db-metadata-inspection.sql — development contract 0001..0024.
+-- REGIONAL variant of db-metadata-inspection.sql — development contract 0001..0025.
 -- This file exists so the HISTORICAL 1..11 production classifier remains untouched.
--- Only expected_version is extended (1..24); required_version stays at 1..10 for
+-- Only expected_version is extended (1..25); required_version stays at 1..10 for
 -- the same load-bearing reason as the historical file: 0011 may legitimately be
 -- applied with psql (no ledger row), and 0012..0014 are development migrations
 -- whose production application is a separate owner-authorized decision. Adding
@@ -139,17 +139,18 @@ expected_constraint(name) AS (
          ('notification_outbox_body_chk'),
          ('notification_outbox_masked_chk'),
          ('notification_outbox_no_raw_phone_in_subject_chk'),
-         ('notification_outbox_no_raw_phone_in_body_chk')
+         ('notification_outbox_no_raw_phone_in_body_chk'),
+         ('notification_outbox_hash_kid_shape_chk')
 ),
 expected_column(name) AS (
   VALUES ('id'), ('facility_id'), ('channel'), ('template_key'), ('subject'),
          ('body_template'), ('recipient_type'), ('recipient_contact_masked'),
-         ('recipient_contact_hash'), ('status'), ('attempt_count'),
+         ('recipient_contact_hash'), ('recipient_contact_hash_kid'), ('status'), ('attempt_count'),
          ('next_attempt_at'), ('last_error_code'), ('related_resource_type'),
          ('related_resource_id'), ('created_at'), ('updated_at')
 ),
 expected_version(version) AS (
-  VALUES (1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11),(12),(13),(14),(15),(16),(17),(18),(19),(20),(21),(22),(23),(24)
+  VALUES (1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11),(12),(13),(14),(15),(16),(17),(18),(19),(20),(21),(22),(23),(24),(25)
 ),
 -- Versions that MUST be present. This is 1..10, not 1..11, and the difference is
 -- load-bearing: 0011 converges a drifted database, and whether version 11 is
@@ -242,17 +243,18 @@ expected_constraint(name) AS (
          ('notification_outbox_body_chk'),
          ('notification_outbox_masked_chk'),
          ('notification_outbox_no_raw_phone_in_subject_chk'),
-         ('notification_outbox_no_raw_phone_in_body_chk')
+         ('notification_outbox_no_raw_phone_in_body_chk'),
+         ('notification_outbox_hash_kid_shape_chk')
 ),
 expected_column(name) AS (
   VALUES ('id'), ('facility_id'), ('channel'), ('template_key'), ('subject'),
          ('body_template'), ('recipient_type'), ('recipient_contact_masked'),
-         ('recipient_contact_hash'), ('status'), ('attempt_count'),
+         ('recipient_contact_hash'), ('recipient_contact_hash_kid'), ('status'), ('attempt_count'),
          ('next_attempt_at'), ('last_error_code'), ('related_resource_type'),
          ('related_resource_id'), ('created_at'), ('updated_at')
 ),
 expected_version(version) AS (
-  VALUES (1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11),(12),(13),(14),(15),(16),(17),(18),(19),(20),(21),(22),(23),(24)
+  VALUES (1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11),(12),(13),(14),(15),(16),(17),(18),(19),(20),(21),(22),(23),(24),(25)
 ),
 -- Versions that MUST be present. This is 1..10, not 1..11, and the difference is
 -- load-bearing: 0011 converges a drifted database, and whether version 11 is
