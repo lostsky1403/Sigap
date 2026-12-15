@@ -85,5 +85,24 @@ for v in SIGAP_DEV_IDENTITY SIGAP_LOCAL_RBAC_TEST_IDENTITY SIGAP_LOCAL_E2E_ACTOR
   esac
 done
 
+# --- Internal TLS certificates (Fase 3 slice 6): the prod-tls overlay ---
+# mounts per-service dirs from SIGAP_CERTS_DIR; a deploy without them must
+# fail here, before compose interpolation, with the exact missing file.
+certs_dir=${SIGAP_CERTS_DIR:-}
+if [ -z "$certs_dir" ]; then
+  say "FAIL: SIGAP_CERTS_DIR is unset — generate certificates with scripts/ops/gen-internal-certs.sh and point SIGAP_CERTS_DIR at them (docs/operations/internal-tls.md)"
+  fail=1
+else
+  for f in ca.crt api/ca.crt api/cert.pem api/key.pem engine/ca.crt engine/cert.pem engine/key.pem postgres/ca.crt postgres/cert.pem postgres/key.pem web/ca.crt; do
+    if [ ! -f "$certs_dir/$f" ]; then
+      say "FAIL: internal TLS file missing: $certs_dir/$f"
+      fail=1
+    fi
+  done
+  if [ "$fail" -eq 0 ]; then
+    say "PASS: SIGAP_CERTS_DIR has the full internal-TLS file set"
+  fi
+fi
+
 if [ "$fail" -eq 0 ]; then say "PREFLIGHT ENV: PASS"; else say "PREFLIGHT ENV: FAIL"; fi
 exit "$fail"

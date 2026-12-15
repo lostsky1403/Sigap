@@ -588,5 +588,7 @@ undone, at the usual cost of bookings made after it.
 5. **Done (slice 5):** consent text hash + purpose/grantee/expiry
    (the ledger records what was agreed, not only a version label);
    legacy rows declared, never reconstructed.
-6. Internal TLS verification (web→API, API→engine gRPC, DB
-   `verify-full`) + written DPIA.
+6. **Done (slice 6):** internal TLS verification (web→API HTTPS,
+   API→engine gRPC mTLS, DB `verify-full`, internal CA, fail-closed
+   guards) + written DPIA — [internal-tls.md](internal-tls.md),
+   [dpia.md](dpia.md).

@@ -37,6 +37,25 @@ const strippedUrl = localTarget
 const connectionString = strippedUrl;
 const ssl = localTarget && !sslDisabled ? ({ rejectUnauthorized: false } as const) : undefined;
 
+/**
+ * Internal TLS gate (Fase 3 slice 6) for the web -> Postgres path. The
+ * auth schema holds identity/session data, so outside local the URL must
+ * pin sslmode=verify-full (encrypt AND verify the Postgres leaf against
+ * the internal CA via sslrootcert). sslmode=require — the pre-slice-6
+ * posture — encrypts to whoever answers. Local dev keeps the relaxed
+ * self-signed path above. Exported pure for tests; getPool enforces it.
+ */
+export function assertDatabaseTls(url: string, env: string | undefined): void {
+	const e = (env || '').trim().toLowerCase();
+	if (e === '' || e === 'local') return;
+	if (!/[?&]sslmode=verify-full(?:&|$)/i.test(url)) {
+		throw new Error(
+			'SIGAP_DATABASE_URL must use sslmode=verify-full with sslrootcert=<internal CA> ' +
+				`outside local (SIGAP_ENV=${e}); refusing unverified web -> Postgres transport.`
+		);
+	}
+}
+
 let pool: Pool | undefined;
 
 /** True when a Postgres connection string is configured. */
@@ -50,6 +69,7 @@ export function databaseConfigured(): boolean {
  */
 export function getPool(): Pool | undefined {
 	if (!connectionString) return undefined;
+	assertDatabaseTls(connectionString, process.env.SIGAP_ENV);
 	if (!pool) {
 		pool = new Pool({ connectionString, ssl });
 	}

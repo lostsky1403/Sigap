@@ -1,0 +1,84 @@
+# docker-compose.prod-tls.yml
+# Internal transport TLS overlay (Fase 3 slice 6, docs/operations/internal-tls.md).
+#
+# Wires the operator-generated internal CA (scripts/ops/gen-internal-certs.sh)
+# into every internal path that carries patient data:
+#   web -> api        https://api:8080, web verifies via NODE_EXTRA_CA_CERTS
+#   api -> engine     gRPC mTLS (SIGAP_GRPC_TLS=true, api leaf as client cert)
+#   api -> postgres   sslmode=verify-full + sslrootcert=<internal CA>
+#   engine -> postgres sslmode=verify-full + sslrootcert=<internal CA>
+#   web -> postgres   same verify-full URL (Better Auth identity schema)
+# Postgres presents its internal-CA leaf instead of the dev self-signed cert.
+#
+# Each service bind-mounts ONLY its own certificate directory read-only, so
+# no container can read another service's private key. SIGAP_CERTS_DIR is
+# required (:? guard): a production deploy without certificates must fail
+# at interpolation, before any container starts — and the api/engine/web
+# code guards refuse a non-local boot without verified TLS as a second wall.
+#
+# Usage (certificates generated first, on the host):
+#   sh scripts/ops/gen-internal-certs.sh /path/to/certs
+#   SIGAP_CERTS_DIR=/path/to/certs docker compose \
+#     -f docker-compose.yml \
+#     -f docker-compose.prod-ports.yml \
+#     -f docker-compose.prod-edge.yml \
+#     -f docker-compose.prod-tls.yml up -d
+
+services:
+  postgres:
+    # Present the internal-CA leaf (SAN postgres) instead of the dev
+    # pg-cert-init self-signed cert, so verify-full clients can pin it.
+    command:
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/run/sigap-certs/cert.pem
+      - -c
+      - ssl_key_file=/run/sigap-certs/key.pem
+      - -c
+      - log_lock_waits=on
+      - -c
+      - log_min_duration_statement=1000
+    volumes:
+      - ${SIGAP_CERTS_DIR:?SIGAP_CERTS_DIR must point at the gen-internal-certs.sh output directory}/postgres:/run/sigap-certs:ro
+
+  rust-engine:
+    environment:
+      SIGAP_ENV: ${SIGAP_ENV:?SIGAP_ENV must be set explicitly for the production overlay (e.g. SIGAP_ENV=staging); refusing to default to "local"}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-sigap}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-sigap}?sslmode=verify-full&sslrootcert=/run/sigap-certs/ca.crt
+      SIGAP_INTERNAL_TLS_CA_FILE: /run/sigap-certs/ca.crt
+      SIGAP_INTERNAL_TLS_CERT_FILE: /run/sigap-certs/cert.pem
+      SIGAP_INTERNAL_TLS_KEY_FILE: /run/sigap-certs/key.pem
+    volumes:
+      - ${SIGAP_CERTS_DIR:?SIGAP_CERTS_DIR must point at the gen-internal-certs.sh output directory}/engine:/run/sigap-certs:ro
+
+  api:
+    environment:
+      SIGAP_ENV: ${SIGAP_ENV:?SIGAP_ENV must be set explicitly for the production overlay (e.g. SIGAP_ENV=staging); refusing to default to "local"}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-sigap}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-sigap}?sslmode=verify-full&sslrootcert=/run/sigap-certs/ca.crt
+      SIGAP_DATABASE_URL: postgresql://${POSTGRES_USER:-sigap}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-sigap}?sslmode=verify-full&sslrootcert=/run/sigap-certs/ca.crt
+      SIGAP_GRPC_TLS: "true"
+      SIGAP_INTERNAL_TLS_CA_FILE: /run/sigap-certs/ca.crt
+      SIGAP_INTERNAL_TLS_CERT_FILE: /run/sigap-certs/cert.pem
+      SIGAP_INTERNAL_TLS_KEY_FILE: /run/sigap-certs/key.pem
+    volumes:
+      - ${SIGAP_CERTS_DIR:?SIGAP_CERTS_DIR must point at the gen-internal-certs.sh output directory}/api:/run/sigap-certs:ro
+    # The API now terminates HTTPS itself; the base healthcheck speaks
+    # plain HTTP and would flap. wget in alpine cannot verify against the
+    # internal CA without extra packages, so the loopback-in-container
+    # probe skips verification — it proves liveness only, never identity.
+    # Identity is verified by the web tier on every real request.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- --no-check-certificate https://localhost:8080/health || exit 1"]
+
+  web:
+    environment:
+      SIGAP_ENV: ${SIGAP_ENV:?SIGAP_ENV must be set explicitly for the production overlay (e.g. SIGAP_ENV=staging); refusing to default to "local"}
+      # Verified-TLS upstream; resolveApiBase refuses http:// outside local.
+      SIGAP_API_INTERNAL: https://api:8080
+      # Node fetch trusts the internal CA in addition to public roots.
+      NODE_EXTRA_CA_CERTS: /run/sigap-certs/ca.crt
+      # Better Auth identity schema on the same Postgres, verify-full.
+      SIGAP_DATABASE_URL: postgresql://${POSTGRES_USER:-sigap}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-sigap}?sslmode=verify-full&sslrootcert=/run/sigap-certs/ca.crt
+    volumes:
+      - ${SIGAP_CERTS_DIR:?SIGAP_CERTS_DIR must point at the gen-internal-certs.sh output directory}/web:/run/sigap-certs:ro

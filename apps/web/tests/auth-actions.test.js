@@ -255,7 +255,7 @@ try {
 			// Closed localhost port: `databaseConfigured()` is true so the action
 			// body runs, but no real Postgres is reachable — the 400 assertions
 			// below must return before any DB query would be issued.
-			SIGAP_DATABASE_URL: 'postgres://sigap:test@127.0.0.1:59999/sigap',
+			SIGAP_DATABASE_URL: 'postgres://sigap:test@127.0.0.1:59999/sigap?sslmode=verify-full&sslrootcert=/run/sigap-certs/ca.crt',
 			// Non-local with no SMTP transport, so mail cannot be delivered:
 			// the forgot-password page must say so honestly (mail-unavailable),
 			// deterministically, whatever the parent process exported.

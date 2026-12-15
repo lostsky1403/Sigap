@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc"
@@ -17,6 +19,7 @@ import (
 
 	pb "github.com/sigap/sigap/apps/api/internal/pb/queueenginepb"
 
+	"github.com/sigap/sigap/apps/api/internal/config"
 	"github.com/sigap/sigap/apps/api/internal/fieldcrypto"
 	"github.com/sigap/sigap/apps/api/internal/service"
 )
@@ -30,18 +33,32 @@ type grpcQueueService struct {
 }
 
 // NewGRPCQueueService dials the Rust engine (e.g. "localhost:50051" or from env).
-// Supports TLS via SIGAP_GRPC_TLS env var; defaults to insecure for local dev
-// with a loud warning. Production MUST set SIGAP_GRPC_TLS=true and provide certs.
+//
+// Fase 3 slice 6: this path carries plaintext patient name/phone (the
+// engine needs them to canonicalise and to match legacy rows), so outside
+// local it is mTLS against the internal CA — the api presents its leaf,
+// the engine must present a leaf for the dialled host chaining to the
+// same CA, and either side failing verification kills the connection.
+// SIGAP_GRPC_TLS=true selects that mode; an explicit non-local SIGAP_ENV
+// without it is refused here as well as in config.GuardInternalTLS, so no
+// caller can reintroduce insecure-by-default. Local dev without the flag
+// stays plaintext with a loud warning.
 func NewGRPCQueueService(addr string) (service.QueueService, error) {
 	var creds credentials.TransportCredentials
-	if os.Getenv("SIGAP_GRPC_TLS") == "true" {
-		// Production TLS: load system CA certs or custom cert paths.
-		// TODO: add client cert + CA path flags when mTLS is wired.
-		var err error
-		creds, err = credentials.NewClientTLSFromFile("/etc/sigap/certs/ca.crt", "")
+	if strings.EqualFold(os.Getenv("SIGAP_GRPC_TLS"), "true") {
+		tlsCfg, err := config.LoadInternalTLS()
 		if err != nil {
-			return nil, fmt.Errorf("load TLS credentials: %w", err)
+			return nil, fmt.Errorf("load internal TLS credentials: %w", err)
 		}
+		// Verify the engine leaf against the host we dialled
+		// (rust-engine in compose, localhost bare-metal); the leaf
+		// carries both SANs (gen-internal-certs.sh).
+		if host, _, err := net.SplitHostPort(addr); err == nil && host != "" {
+			tlsCfg.ServerName = host
+		}
+		creds = credentials.NewTLS(tlsCfg)
+	} else if config.ExplicitNonLocal() {
+		return nil, fmt.Errorf("SIGAP_GRPC_TLS must be true outside local; refusing insecure gRPC to %s", addr)
 	} else {
 		slog.Warn("gRPC using insecure transport (dev only); set SIGAP_GRPC_TLS=true in production",
 			"addr", addr)
