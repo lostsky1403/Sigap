@@ -133,6 +133,88 @@ Publication, no auth:
 - `GET /api/v1/public/audit-checkpoints/latest` — newest, or
   `data: null` before the first.
 
+### How the public paths are routed (tracked code)
+
+The three paths are served by SvelteKit proxy routes in this repo —
+`apps/web/src/routes/.well-known/sigap-keys/+server.ts`,
+`apps/web/src/routes/api/v1/public/audit-checkpoints/+server.ts`, and
+`.../audit-checkpoints/latest/+server.ts` — which forward to the Go
+API over the internal Docker network (`SIGAP_API_INTERNAL`), the same
+per-path pattern as the public facility catalog. The web tier is the
+only Sigap service on the shared Traefik edge network; the API does
+not join that network, so no other edge container can reach
+`sigap-api:8080` directly, past the path restriction. Each proxy
+exports GET only (writes get a SvelteKit 405), forwards no
+credentials (neither the session JWT nor client-supplied
+Authorization/Cookie headers — the answer must not depend on who
+asks), forwards only `?limit=` on the history path, and preserves
+the API's `Cache-Control: public, max-age=300`. Sibling paths
+(`.../latest/extra`, `/.well-known/sigap-keys/extra`) have no route
+file and stay 404; admin paths are not proxied here and keep their
+403 without a token. `seal-proxy.test.ts` pins this surface. Two
+SvelteKit semantics differ from the old Traefik rule and are
+accepted: HEAD is answered from the GET handler with headers only
+(200, no body — the same public document a GET returns), and a
+trailing slash answers 308 to the canonical path instead of 404.
+Writes answer 405 instead of falling through to the web 404.
+
+History: these paths were first opened in production (15 Dec 2026)
+by an untracked operator overlay (`docker-compose.prod-auth.yml` on
+the host) that added a path-restricted Traefik router (`sigap-seal`,
+priority 100, GET + the three exact paths) and put the API container
+on the edge network. That overlay is superseded by the proxy routes
+above and must be retired at the deploy that ships them, per the
+transition below — otherwise the router keeps shadowing the proxies
+and the API stays on the shared edge network for no reason. The
+overlay file itself is **not** deleted: it also carries the auth
+configuration the web tier needs. Only the `networks` + `labels`
+block added to the `api` service for the seal router comes out.
+
+#### Transition deploy (overlay router → proxy routes)
+
+Order matters so the endpoints never close:
+
+1. Backup first (next suffix in sequence), as for any deploy.
+2. Deploy the new web build **with the overlay block still in
+   place**. The `sigap-seal` router (priority 100) still wins for
+   the three GET paths, so publication is uninterrupted while the
+   proxy routes arrive shadowed.
+3. Prove the proxies before trusting them, bypassing Traefik via
+   the web container's loopback port:
+   `curl http://127.0.0.1:3005/.well-known/sigap-keys`,
+   `.../api/v1/public/audit-checkpoints/latest`, and
+   `.../api/v1/public/audit-checkpoints?limit=5` must answer 200;
+   a POST to any of them must answer 405, and
+   `.../audit-checkpoints/latest/extra` 404.
+4. Remove only the `labels` block from the `api` service in the
+   overlay (keep `networks` for now), then
+   `docker compose -f docker-compose.yml -f docker-compose.prod-ports.yml -f docker-compose.prod-edge.yml -f docker-compose.prod-auth.yml up -d api`.
+   Traefik drops the `sigap-seal` router with the recreated
+   container and the three paths fall through to the web router
+   and its proxies. Expect a few seconds of 502 from the proxies
+   while the API container recreates; do this at a quiet moment.
+5. Verify from the internet (not loopback): the three GET paths
+   answer 200 with `Cache-Control: public, max-age=300`, HTTP
+   redirects to HTTPS, POST answers 405, `.../latest/extra` and
+   `/.well-known/sigap-keys/extra` answer 404, an admin path
+   without a token still answers 403, and an offline verification
+   from the HTTPS responses exits 0 (below).
+6. Remove the now-unused `networks: [default, edge]` block from
+   the `api` service in the overlay and `up -d api` again (same
+   brief recreate). Confirm the API container is no longer attached
+   to the edge network (`docker inspect` network list) and repeat
+   the internet checks from step 5. From here, no untracked file
+   is involved in serving the publication endpoints: a deploy that
+   forgets the overlay may break auth, but it cannot silently
+   close the seal paths.
+
+Rollback at any step: restore the saved copy of the overlay (the
+`labels` + `networks` block on `api`) and `up -d api` with the same
+compose file list; the `sigap-seal` router takes the three paths
+back. Rolling back the web build alone also works while the overlay
+block is still present. No data changes in either direction — the
+checkpoints and keys are read-only publication.
+
 ## Create + schedule
 
 ```sh

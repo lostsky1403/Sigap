@@ -73,6 +73,48 @@ describe('proxyUpstream pass-through', () => {
 	it('uses the 15 s default timeout', () => {
 		expect(UPSTREAM_TIMEOUT_MS).toBe(15_000);
 	});
+
+	it('drops the upstream Cache-Control by default', async () => {
+		// Authenticated/admin proxies must never become cacheable by
+		// accident: if the API sent a cache header on a per-user
+		// response, the default proxy strips it.
+		fetchMock.mockImplementation(async () =>
+			new Response(JSON.stringify({ success: true }), {
+				status: 200,
+				headers: {
+					'Content-Type': 'application/json',
+					'Cache-Control': 'public, max-age=300'
+				}
+			})
+		);
+		const res = await proxyUpstream('/api/v1/admin/audit-events');
+		expect(res.headers.get('cache-control')).toBeNull();
+	});
+
+	it('copies the upstream Cache-Control only when the route opts in', async () => {
+		// The public seal proxies opt in: the API publishes
+		// `public, max-age=300` there as a contract with verifiers.
+		fetchMock.mockImplementation(async () =>
+			new Response(JSON.stringify({ success: true }), {
+				status: 200,
+				headers: {
+					'Content-Type': 'application/json',
+					'Cache-Control': 'public, max-age=300'
+				}
+			})
+		);
+		const res = await proxyUpstream('/.well-known/sigap-keys', {
+			passthroughCacheControl: true
+		});
+		expect(res.headers.get('cache-control')).toBe('public, max-age=300');
+	});
+
+	it('opt-in invents no Cache-Control when the upstream sent none', async () => {
+		const res = await proxyUpstream('/.well-known/sigap-keys', {
+			passthroughCacheControl: true
+		});
+		expect(res.headers.get('cache-control')).toBeNull();
+	});
 });
 
 describe('proxyUpstream timeout', () => {
