@@ -276,15 +276,28 @@ func TestPatientUpsert_FirstNameWins(t *testing.T) {
 		t.Fatalf("second recordQueueTicket: %v", err)
 	}
 
+	// Fase 3 slice 1: lookup runs on the phone blind index and the
+	// name is read back through the envelope; plaintext stays NULL.
+	blind, err := phoneBlind(phone)
+	if err != nil {
+		t.Fatalf("phone blind: %v", err)
+	}
 	var count int
-	var name string
+	var nameEnc, namePlain *string
 	if err := pool.QueryRow(ctx,
-		`SELECT COUNT(*), MIN(full_name) FROM patients WHERE phone = $1`, phone,
-	).Scan(&count, &name); err != nil {
+		`SELECT COUNT(*), MIN(full_name_enc), MIN(full_name) FROM patients WHERE phone_blind = $1`, blind,
+	).Scan(&count, &nameEnc, &namePlain); err != nil {
 		t.Fatalf("read back patient: %v", err)
 	}
 	if count != 1 {
 		t.Errorf("expected exactly 1 patient row for %s, got %d", phone, count)
+	}
+	if namePlain != nil {
+		t.Errorf("full_name plaintext=%q, want NULL (sealed)", *namePlain)
+	}
+	name, err := decField("patients", "full_name", nameEnc, namePlain)
+	if err != nil {
+		t.Fatalf("decrypt full_name: %v", err)
 	}
 	if name != "Nama Pertama" {
 		t.Errorf("expected the first recorded name to win, got %q", name)

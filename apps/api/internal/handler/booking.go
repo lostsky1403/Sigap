@@ -401,16 +401,53 @@ func createAppointmentRecord(ctx context.Context, pool *pgxpool.Pool, req BookAp
 		}
 	}
 
+	// Seal the patient fields (Fase 3 slice 1). Name, phone, check-in
+	// code and notes are stored only as AES-256-GCM envelopes plus
+	// blind indexes; the plaintext columns stay NULL on every new row.
+	// A missing/broken field key fails the booking closed here, before
+	// anything is written — never a plaintext fallback.
+	nameEnc, err := encField("appointments", "patient_display_name", req.PatientDisplayName)
+	if err != nil {
+		slog.Error("booking field encryption unavailable", "err", err.Error())
+		return fail(http.StatusInternalServerError, "Gagal menyimpan janji temu.")
+	}
+	phoneEnc, err := encField("appointments", "patient_phone", phone)
+	if err != nil {
+		slog.Error("booking field encryption unavailable", "err", err.Error())
+		return fail(http.StatusInternalServerError, "Gagal menyimpan janji temu.")
+	}
+	phoneBlindIdx, err := phoneBlind(phone)
+	if err != nil {
+		slog.Error("booking field encryption unavailable", "err", err.Error())
+		return fail(http.StatusInternalServerError, "Gagal menyimpan janji temu.")
+	}
+	codeEnc, err := encField("appointments", "checkin_code", code)
+	if err != nil {
+		slog.Error("booking field encryption unavailable", "err", err.Error())
+		return fail(http.StatusInternalServerError, "Gagal menyimpan janji temu.")
+	}
+	codeBlindIdx, err := checkinBlind(code)
+	if err != nil {
+		slog.Error("booking field encryption unavailable", "err", err.Error())
+		return fail(http.StatusInternalServerError, "Gagal menyimpan janji temu.")
+	}
+	notesEnc, err := encFieldPtr("appointments", "notes", strPtr(req.Notes))
+	if err != nil {
+		slog.Error("booking field encryption unavailable", "err", err.Error())
+		return fail(http.StatusInternalServerError, "Gagal menyimpan janji temu.")
+	}
+
 	// Insert appointment
 	var id string
 	err = tx.QueryRow(ctx,
 		`INSERT INTO appointments
-		 (facility_id, service_unit_id, practitioner_schedule_id, patient_display_name,
-		  patient_phone, appointment_time, status, checkin_code, notes, patient_account_id, created_at, updated_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, 'scheduled', $7, $8, $9, NOW(), NOW())
+		 (facility_id, service_unit_id, practitioner_schedule_id, patient_display_name_enc,
+		  patient_phone_enc, patient_phone_blind, appointment_time, status, checkin_code_enc,
+		  checkin_code_blind, notes_enc, patient_account_id, created_at, updated_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, 'scheduled', $8, $9, $10, $11, NOW(), NOW())
 		 RETURNING id`,
 		req.FacilityID, req.ServiceUnitID, strPtr(req.PractitionerScheduleID),
-		req.PatientDisplayName, phone, aptTime, code, strPtr(req.Notes), patientAccountID).Scan(&id)
+		nameEnc, phoneEnc, phoneBlindIdx, aptTime, codeEnc, codeBlindIdx, notesEnc, patientAccountID).Scan(&id)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" &&
@@ -446,13 +483,18 @@ func createAppointmentRecord(ctx context.Context, pool *pgxpool.Pool, req BookAp
 	if consentVersion == "" {
 		consentVersion = ConsentTextVersion
 	}
+	consentPhoneEnc, err := encField("patient_consents", "patient_phone", phone)
+	if err != nil {
+		slog.Error("booking field encryption unavailable", "err", err.Error())
+		return fail(http.StatusInternalServerError, "Gagal menyimpan janji temu.")
+	}
 	var consentID string
 	err = tx.QueryRow(ctx,
 		`INSERT INTO patient_consents
-		 (appointment_id, patient_phone, purpose, text_version)
-		 VALUES ($1, $2, 'appointment', $3)
+		 (appointment_id, patient_phone_enc, patient_phone_blind, purpose, text_version)
+		 VALUES ($1, $2, $3, 'appointment', $4)
 		 RETURNING id`,
-		id, phone, consentVersion).Scan(&consentID)
+		id, consentPhoneEnc, phoneBlindIdx, consentVersion).Scan(&consentID)
 	if err != nil {
 		slog.Error("booking consent insert failed",
 			"facility_id", req.FacilityID,
@@ -877,39 +919,20 @@ func (h *BookingHandler) CheckInByCode(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	// Exact match first, folded as a fallback — the same two-query strategy
-	// as the status lookup and cancel.
-	const resolveSQL = `
-		SELECT a.id, a.facility_id, a.status, a.patient_account_id, a.checkin_code
-		FROM appointments a
-		WHERE %s`
-
-	id, _, status, _, canonicalCode, err := h.resolveByCheckinCode(
-		ctx, fmt.Sprintf(resolveSQL, `upper(a.checkin_code) = upper($1)`), code)
-	if err == errAmbiguousCode {
+	// Exact match first, folded as a fallback — resolved on the blind
+	// index with candidates decrypted in resolveAppointmentByCode, the
+	// same contract the plaintext lookup had.
+	resolved, err := resolveAppointmentByCode(ctx, h.pool, code)
+	if err == errAmbiguousCode || err == pgx.ErrNoRows {
 		writeError(w, http.StatusNotFound, "Kode tidak ditemukan.")
 		return
 	}
-	if err == pgx.ErrNoRows {
-		id, _, status, _, canonicalCode, err = h.resolveByCheckinCode(
-			ctx,
-			fmt.Sprintf(resolveSQL, `translate(upper(a.checkin_code), '01', 'OI') = translate(upper($1), '01', 'OI') LIMIT 2`),
-			code,
-		)
-		if err == errAmbiguousCode {
-			writeError(w, http.StatusNotFound, "Kode tidak ditemukan.")
-			return
-		}
-	}
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			writeError(w, http.StatusNotFound, "Kode tidak ditemukan.")
-			return
-		}
 		slog.Error("check-in by code resolve failed", "err", err.Error())
 		writeError(w, http.StatusInternalServerError, "Gagal memproses check-in.")
 		return
 	}
+	id, status, canonicalCode := resolved.ID, resolved.Status, resolved.CheckinCode
 
 	// A code that resolves but is no longer check-in-able is a conflict,
 	// with the same wording the legacy endpoint produces — the citizen
@@ -964,71 +987,79 @@ func (h *BookingHandler) runCheckIn(w http.ResponseWriter, r *http.Request, id, 
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	// AUDIT-1004: single atomic UPDATE that validates code + status in one
-	// database round-trip. If the row does not match all three conditions
-	// (id, checkin_code, status='scheduled') the UPDATE touches zero rows
-	// and we classify the failure.
+	// AUDIT-1004, sealed form: the check-in code is ciphertext now, so
+	// the database can no longer compare it inside the UPDATE. The
+	// code is verified here against the decrypted stored value (the
+	// code never changes after booking, so read-then-verify cannot be
+	// raced), and the status flip stays a single atomic UPDATE guarded
+	// on status='scheduled' — concurrent attempts still cannot both
+	// win, which is the invariant AUDIT-1004 exists for.
 	var facilityID, serviceUnitID, patientName, patientPhone string
 	var practitionerScheduleID *string
 	var codeVerified bool
 
+	var dbStatus string
+	var namePlain, nameEnc, phonePlain, phoneEnc, codePlain, codeEnc *string
 	err := h.pool.QueryRow(ctx,
-		`UPDATE appointments
-		 SET status = 'checked_in', checkin_at = NOW(), updated_at = NOW()
-		 WHERE id = $1
-		   AND LOWER(checkin_code) = LOWER($2)
-		   AND status = 'scheduled'
-		 RETURNING facility_id, service_unit_id, practitioner_schedule_id,
-		           patient_display_name, patient_phone`,
-		id, code,
-	).Scan(&facilityID, &serviceUnitID, &practitionerScheduleID,
-		&patientName, &patientPhone)
-
+		`SELECT facility_id, service_unit_id, practitioner_schedule_id, status,
+		        patient_display_name, patient_display_name_enc,
+		        patient_phone, patient_phone_enc, checkin_code, checkin_code_enc
+		 FROM appointments WHERE id = $1`, id,
+	).Scan(&facilityID, &serviceUnitID, &practitionerScheduleID, &dbStatus,
+		&namePlain, &nameEnc, &phonePlain, &phoneEnc, &codePlain, &codeEnc)
 	if err != nil {
 		if err == pgx.ErrNoRows {
-			// Atomic update returned zero rows. Classify: wrong code or
-			// already-transitioned — but do NOT reveal which.
-			var exists bool
-			err2 := h.pool.QueryRow(ctx,
-				`SELECT EXISTS(SELECT 1 FROM appointments WHERE id = $1)`, id,
-			).Scan(&exists)
-			if err2 != nil {
-				// A database failure is not evidence the appointment is absent;
-				// answering 404 here would hide an outage behind a user error.
-				slog.Error("check-in existence probe failed",
-					"appointment_id", id, "err", err2.Error())
-				writeError(w, http.StatusInternalServerError, "Gagal memverifikasi check-in.")
-				return
-			}
-			if !exists {
-				writeError(w, http.StatusNotFound, "Janji temu tidak ditemukan.")
-				return
-			}
-			// Appointment exists — wrong code or already checked in.
-			// Check code match to determine response (non-oracle: same
-			// HTTP status, different message for UX clarity).
-			var dbCode string
-			var dbStatus string
-			err3 := h.pool.QueryRow(ctx,
-				`SELECT checkin_code, status FROM appointments WHERE id = $1`, id,
-			).Scan(&dbCode, &dbStatus)
-			if err3 != nil {
-				slog.Error("check-in code verification failed",
-					"appointment_id", id, "err", err3.Error())
-				writeError(w, http.StatusInternalServerError, "Gagal memverifikasi check-in.")
-				return
-			}
-			if !strings.EqualFold(dbCode, code) {
-				writeError(w, http.StatusUnauthorized, "Kode check-in tidak cocok.")
-				return
-			}
-			// Code matched but status was wrong — already checked in.
-			writeError(w, http.StatusConflict, "Janji temu tidak dapat check-in karena statusnya "+appointmentStatusLabelID(dbStatus)+".")
+			writeError(w, http.StatusNotFound, "Janji temu tidak ditemukan.")
 			return
 		}
+		slog.Error("check-in lookup failed", "appointment_id", id, "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "Gagal memverifikasi check-in.")
+		return
+	}
+	dbCode, err := decField("appointments", "checkin_code", codeEnc, codePlain)
+	if err != nil {
+		// Wrong/missing key or corrupted envelope: fail closed. The
+		// citizen gets a server error, never a plaintext fallback.
+		slog.Error("check-in code decrypt failed", "appointment_id", id, "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "Gagal memverifikasi check-in.")
+		return
+	}
+	if !strings.EqualFold(dbCode, code) {
+		writeError(w, http.StatusUnauthorized, "Kode check-in tidak cocok.")
+		return
+	}
+	patientName, err = decField("appointments", "patient_display_name", nameEnc, namePlain)
+	if err != nil {
+		slog.Error("check-in name decrypt failed", "appointment_id", id, "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "Gagal memverifikasi check-in.")
+		return
+	}
+	patientPhone, err = decField("appointments", "patient_phone", phoneEnc, phonePlain)
+	if err != nil {
+		slog.Error("check-in phone decrypt failed", "appointment_id", id, "err", err.Error())
+		writeError(w, http.StatusInternalServerError, "Gagal memverifikasi check-in.")
+		return
+	}
+	ct, err := h.pool.Exec(ctx,
+		`UPDATE appointments
+		 SET status = 'checked_in', checkin_at = NOW(), updated_at = NOW()
+		 WHERE id = $1 AND status = 'scheduled'`, id)
+	if err != nil {
 		slog.Error("atomic check-in transition failed",
 			"appointment_id", id, "err", err.Error())
 		writeError(w, http.StatusInternalServerError, "Gagal memperbarui status check-in.")
+		return
+	}
+	if ct.RowsAffected() == 0 {
+		// Code matched but the status was no longer scheduled —
+		// already checked in, or a concurrent attempt won the flip.
+		// Re-read so the message names the status that actually won.
+		var nowStatus string
+		if err := h.pool.QueryRow(ctx,
+			`SELECT status FROM appointments WHERE id = $1`, id).Scan(&nowStatus); err == nil {
+			dbStatus = nowStatus
+		}
+		writeError(w, http.StatusConflict, "Janji temu tidak dapat check-in karena statusnya "+appointmentStatusLabelID(dbStatus)+".")
 		return
 	}
 	codeVerified = true
@@ -1187,7 +1218,7 @@ func (h *BookingHandler) runCheckIn(w http.ResponseWriter, r *http.Request, id, 
 
 	// Transition to queued with queue_ticket_id
 	// Guarded: only the request that claimed this appointment can finalize it
-	ct, err := h.pool.Exec(ctx,
+	ct, err = h.pool.Exec(ctx,
 		`UPDATE appointments SET status = 'queued', queue_ticket_id = $1, updated_at = NOW() WHERE id = $2 AND status = 'checked_in' AND queue_ticket_id IS NULL`,
 		res.TicketID, id)
 	if err != nil {
@@ -1287,42 +1318,19 @@ func (h *BookingHandler) CancelAppointment(w http.ResponseWriter, r *http.Reques
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	// Exact match first, folded as a fallback — the same two-query strategy as
-	// the status lookup. SELECTing id/facility_id/status, the owner account
-	// id, and the stored check-in code; no patient data. The stored code is
-	// returned for callers that must compare against the canonical spelling
-	// (check-in by code passes it to the atomic UPDATE); cancel discards it.
-	const resolveSQL = `
-		SELECT a.id, a.facility_id, a.status, a.patient_account_id, a.checkin_code
-		FROM appointments a
-		WHERE %s`
-
-	id, facilityID, status, ownerAccountID, _, err := h.resolveByCheckinCode(
-		ctx, fmt.Sprintf(resolveSQL, `upper(a.checkin_code) = upper($1)`), code)
-	if err == errAmbiguousCode {
+	// Exact match first, folded as a fallback — resolved on the blind
+	// index with candidates decrypted in resolveAppointmentByCode.
+	resolved, err := resolveAppointmentByCode(ctx, h.pool, code)
+	if err == errAmbiguousCode || err == pgx.ErrNoRows {
 		writeError(w, http.StatusNotFound, "Kode tidak ditemukan.")
 		return
 	}
-	if err == pgx.ErrNoRows {
-		id, facilityID, status, ownerAccountID, _, err = h.resolveByCheckinCode(
-			ctx,
-			fmt.Sprintf(resolveSQL, `translate(upper(a.checkin_code), '01', 'OI') = translate(upper($1), '01', 'OI') LIMIT 2`),
-			code,
-		)
-		if err == errAmbiguousCode {
-			writeError(w, http.StatusNotFound, "Kode tidak ditemukan.")
-			return
-		}
-	}
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			writeError(w, http.StatusNotFound, "Kode tidak ditemukan.")
-			return
-		}
 		slog.Error("cancel resolve failed", "err", err.Error())
 		writeError(w, http.StatusInternalServerError, "Gagal memproses pembatalan.")
 		return
 	}
+	id, facilityID, status, ownerAccountID := resolved.ID, resolved.FacilityID, resolved.Status, resolved.OwnerAccountID
 
 	// Server-side ownership re-check on cancel.
 	//
@@ -1393,36 +1401,6 @@ func (h *BookingHandler) CancelAppointment(w http.ResponseWriter, r *http.Reques
 			"status":         "cancelled",
 		},
 	})
-}
-
-// resolveByCheckinCode runs one lookup and returns the resolved appointment's
-// id, facility id, current status, owner account id (NULL for anonymous
-// bookings), and stored check-in code, following lookupBy's ambiguity
-// contract (more than one canonical row → errAmbiguousCode).
-func (h *BookingHandler) resolveByCheckinCode(ctx context.Context, query, code string) (id, facilityID, status string, ownerAccountID *string, checkinCode string, err error) {
-	rows, err := h.pool.Query(ctx, query, code)
-	if err != nil {
-		return "", "", "", nil, "", err
-	}
-	defer rows.Close()
-
-	matched := 0
-	for rows.Next() {
-		matched++
-		if matched > 1 {
-			return "", "", "", nil, "", errAmbiguousCode
-		}
-		if err := rows.Scan(&id, &facilityID, &status, &ownerAccountID, &checkinCode); err != nil {
-			return "", "", "", nil, "", err
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return "", "", "", nil, "", err
-	}
-	if matched == 0 {
-		return "", "", "", nil, "", pgx.ErrNoRows
-	}
-	return id, facilityID, status, ownerAccountID, checkinCode, nil
 }
 
 // PublicAppointmentsRouter dispatches public appointment endpoints.
@@ -1509,29 +1487,19 @@ func (h *BookingHandler) verifyQueueTicketVisible(ctx context.Context, ticketID 
 // NOT used to paper over a real engine that committed elsewhere — that case is
 // reported by verifyQueueTicketVisible.
 func (h *BookingHandler) recordQueueTicket(ctx context.Context, now time.Time, ticketID, facilityID, patientName, patientPhone, formattedNumber string) error {
+	patientID, err := upsertPatientByPhone(ctx, h.pool, patientName, patientPhone)
+	if err != nil {
+		return err
+	}
 	dayStart, dayEnd := serviceDayRange(now)
-	_, err := h.pool.Exec(ctx,
-		`WITH p AS (
-		    INSERT INTO patients (id, full_name, phone, date_of_birth)
-		    VALUES ($1::uuid, $2, $3, '2000-01-01')
-		    -- P-17: first recorded name wins. The old
-		    -- "SET full_name = EXCLUDED.full_name" silently replaced
-		    -- the stored name with whatever name the latest visit
-		    -- typed in; a typo or a different family member booking
-		    -- under the same number rewrote the patient's identity.
-		    -- The no-op update still RETURNINGs the row, so the
-		    -- ticket insert below keeps working unchanged.
-		    ON CONFLICT (phone) DO UPDATE SET full_name = patients.full_name
-		    RETURNING id
-		)
-		INSERT INTO queue_tickets (id, facility_id, patient_id, queue_number, formatted_number, status, registered_at, service_date)
-		SELECT $4::uuid, $5::uuid, p.id,
-		       (SELECT COALESCE(MAX(qt.queue_number), 0) + 1 FROM queue_tickets qt
-		         WHERE qt.facility_id = $5::uuid AND qt.registered_at >= $7 AND qt.registered_at < $8),
-		       $6, 'waiting', $9, $10
-		FROM p
-		ON CONFLICT (id) DO NOTHING`,
-		uuid.New().String(), patientName, patientPhone, ticketID, facilityID, formattedNumber, dayStart, dayEnd, now, serviceDayDate(now))
+	_, err = h.pool.Exec(ctx,
+		`INSERT INTO queue_tickets (id, facility_id, patient_id, queue_number, formatted_number, status, registered_at, service_date)
+		 SELECT $1::uuid, $2::uuid, $3::uuid,
+		        (SELECT COALESCE(MAX(qt.queue_number), 0) + 1 FROM queue_tickets qt
+		         WHERE qt.facility_id = $2::uuid AND qt.registered_at >= $5 AND qt.registered_at < $6),
+		        $4, 'waiting', $7, $8
+		 ON CONFLICT (id) DO NOTHING`,
+		ticketID, facilityID, patientID, formattedNumber, dayStart, dayEnd, now, serviceDayDate(now))
 	return err
 }
 

@@ -2,7 +2,7 @@ package notification
 
 // Fresh-chain migration tests. The historical 0011 transition tests in
 // migration_transition_test.go deliberately stage only 0001..0011; these tests
-// cover the CURRENT 0001..0023 chain through the real runner, its version-only
+// cover the CURRENT 0001..0024 chain through the real runner, its version-only
 // ledger, checksum recording, ordering and idempotency.
 //
 // Requires DATABASE_URL (a server connection with CREATEDB); skips when unset.
@@ -47,11 +47,11 @@ func sha256File(t *testing.T, path string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// TestFreshMigrationChain_0023 verifies that the real runner applies every
-// migration 0001..0023 exactly once in forward order, records the correct
+// TestFreshMigrationChain_0024 verifies that the real runner applies every
+// migration 0001..0024 exactly once in forward order, records the correct
 // checksum, is idempotent on re-run, and that the previously applied 0001..0011
 // files are byte-for-byte the canonical versions.
-func TestFreshMigrationChain_0023(t *testing.T) {
+func TestFreshMigrationChain_0024(t *testing.T) {
 	pool := migPool(t)
 	ctx := context.Background()
 
@@ -63,8 +63,8 @@ func TestFreshMigrationChain_0023(t *testing.T) {
 	if err != nil {
 		t.Fatalf("discover migrations: %v", err)
 	}
-	if len(migrations) != 23 {
-		t.Fatalf("expected 23 migrations in the chain, got %d", len(migrations))
+	if len(migrations) != 24 {
+		t.Fatalf("expected 24 migrations in the chain, got %d", len(migrations))
 	}
 	for i, m := range migrations {
 		if m.Version != i+1 {
@@ -76,8 +76,8 @@ func TestFreshMigrationChain_0023(t *testing.T) {
 	if err != nil {
 		t.Fatalf("apply full chain: %v", err)
 	}
-	if n != 23 {
-		t.Fatalf("expected 23 newly applied migrations, got %d", n)
+	if n != 24 {
+		t.Fatalf("expected 24 newly applied migrations, got %d", n)
 	}
 
 	var count int
@@ -85,11 +85,11 @@ func TestFreshMigrationChain_0023(t *testing.T) {
 	var outOfOrder int
 	if err := pool.QueryRow(ctx,
 		`SELECT count(*), count(DISTINCT version),
-		        count(*) FILTER (WHERE version < 1 OR version > 23)::int
+		        count(*) FILTER (WHERE version < 1 OR version > 24)::int
 		   FROM schema_migrations`).Scan(&count, &distinct, &outOfOrder); err != nil {
 		t.Fatalf("read ledger: %v", err)
 	}
-	if count != 23 || distinct != 23 || outOfOrder != 0 {
+	if count != 24 || distinct != 24 || outOfOrder != 0 {
 		t.Fatalf("ledger wrong: rows=%d distinct=%d out-of-range=%d", count, distinct, outOfOrder)
 	}
 
@@ -124,8 +124,8 @@ func TestFreshMigrationChain_0023(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&after); err != nil {
 		t.Fatalf("re-read ledger: %v", err)
 	}
-	if after != 23 {
-		t.Fatalf("ledger changed on re-run: %d rows, want 23", after)
+	if after != 24 {
+		t.Fatalf("ledger changed on re-run: %d rows, want 24", after)
 	}
 
 	// Schema compatibility: the objects introduced by 0012..0014 are present,
@@ -241,6 +241,32 @@ func TestFreshMigrationChain_0023(t *testing.T) {
 	}
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM audit_checkpoints`).Scan(&cpRows); err != nil || cpRows != 0 {
 		t.Fatalf("audit_checkpoints must start empty: rows=%d err=%v", cpRows, err)
+	}
+	// 0024 adds Fase 3 slice 1 field encryption: ciphertext + blind
+	// columns on patients/appointments/patient_consents, plaintext
+	// columns nullable for the backfill transition, uniqueness moved
+	// to the blind indexes. No permission keys.
+	var encCols, blindUnique, plaintextNullable int
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM information_schema.columns
+		  WHERE (table_name='patients' AND column_name IN ('full_name_enc','phone_enc','phone_blind','gender_enc','date_of_birth_enc'))
+		     OR (table_name='appointments' AND column_name IN ('patient_display_name_enc','patient_phone_enc','patient_phone_blind','checkin_code_enc','checkin_code_blind','notes_enc'))
+		     OR (table_name='patient_consents' AND column_name IN ('patient_phone_enc','patient_phone_blind'))`).Scan(&encCols); err != nil || encCols != 13 {
+		t.Fatalf("field encryption column probe failed: columns=%d err=%v (want 13 after 0024)", encCols, err)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM pg_indexes
+		  WHERE indexname IN ('uq_patients_phone_blind','uq_active_booking_per_patient_day')
+		    AND indexdef LIKE '%blind%'`).Scan(&blindUnique); err != nil || blindUnique != 2 {
+		t.Fatalf("blind unique index probe failed: indexes=%d err=%v (want 2 after 0024)", blindUnique, err)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM information_schema.columns
+		  WHERE is_nullable='YES'
+		    AND ((table_name='patients' AND column_name IN ('full_name','phone'))
+		      OR (table_name='appointments' AND column_name IN ('patient_display_name','patient_phone','checkin_code'))
+		      OR (table_name='patient_consents' AND column_name='patient_phone'))`).Scan(&plaintextNullable); err != nil || plaintextNullable != 6 {
+		t.Fatalf("plaintext nullable probe failed: columns=%d err=%v (want 6 after 0024)", plaintextNullable, err)
 	}
 }
 

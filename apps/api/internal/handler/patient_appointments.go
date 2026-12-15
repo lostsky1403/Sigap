@@ -3,7 +3,6 @@ package handler
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -21,7 +20,7 @@ import (
 // a bearer code, is what scopes this list. The rows are ordered newest-first
 // so the most relevant visit is what a citizen reads first.
 const listMyAppointmentsSQL = `
-	SELECT a.id, a.checkin_code, f.name, su.name, a.appointment_time, a.status
+	SELECT a.id, a.checkin_code, a.checkin_code_enc, f.name, su.name, a.appointment_time, a.status
 	FROM appointments a
 	JOIN facilities f ON f.id = a.facility_id
 	LEFT JOIN service_units su ON su.id = a.service_unit_id
@@ -80,9 +79,11 @@ func (h *PatientHandler) ListMyAppointments(w http.ResponseWriter, r *http.Reque
 	for rows.Next() {
 		var appt PatientAppointment
 		var serviceUnitName *string
+		var codePlain, codeEnc *string
 		if err := rows.Scan(
 			&appt.ID,
-			&appt.CheckinCode,
+			&codePlain,
+			&codeEnc,
 			&appt.FacilityName,
 			&serviceUnitName,
 			&appt.AppointmentTime,
@@ -91,6 +92,13 @@ func (h *PatientHandler) ListMyAppointments(w http.ResponseWriter, r *http.Reque
 			writeError(w, http.StatusInternalServerError, "Gagal memuat janji temu Anda.")
 			return
 		}
+		code, err := decField("appointments", "checkin_code", codeEnc, codePlain)
+		if err != nil {
+			slog.Error("list my appointments code decrypt failed", "err", err.Error())
+			writeError(w, http.StatusInternalServerError, "Gagal memuat janji temu Anda.")
+			return
+		}
+		appt.CheckinCode = code
 		if serviceUnitName != nil {
 			appt.ServiceUnitName = *serviceUnitName
 		}
@@ -120,20 +128,6 @@ type ClaimedAppointment struct {
 	AppointmentTime time.Time `json:"appointment_time"`
 	Status          string    `json:"appointment_status"`
 }
-
-// claimResolveSQL selects the columns the claim decision needs: the row
-// identity, the current owner (NULL for anonymous bookings), the stored
-// phone (canonical +62 since P-17; digits-only for rows booked before
-// it — the claim canonicalises the stored side before comparing), and
-// the display fields for the success response. No patient name is
-// selected — the claim proof is code + phone, and the name is never
-// needed to decide it.
-const claimResolveSQL = `
-	SELECT a.id, a.status, a.patient_account_id, a.patient_phone,
-	       a.appointment_time, f.name, a.facility_id
-	FROM appointments a
-	JOIN facilities f ON f.id = a.facility_id
-	WHERE %s`
 
 // ClaimAppointment handles POST /api/v1/patient/appointments/claim.
 //
@@ -234,30 +228,28 @@ func (h *PatientHandler) ClaimAppointment(w http.ResponseWriter, r *http.Request
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	// Exact match first, folded as a fallback — the same two-query
-	// strategy as the status lookup and cancel, so a code mistyped
-	// across the 0/O and 1/I pairs still resolves when it is unique.
-	claimed, err := h.resolveClaimTarget(ctx, fmt.Sprintf(claimResolveSQL, `upper(a.checkin_code) = upper($1)`), code)
-	if err == errAmbiguousCode {
+	// Exact match first, folded as a fallback — resolved on the blind
+	// index with candidates decrypted in resolveAppointmentByCode, so
+	// a code mistyped across the 0/O and 1/I pairs still resolves when
+	// it is unique.
+	resolved, err := resolveAppointmentByCode(ctx, h.pool, code)
+	if err == errAmbiguousCode || err == pgx.ErrNoRows {
 		writeError(w, http.StatusNotFound, "Kode tidak ditemukan.")
 		return
 	}
-	if err == pgx.ErrNoRows {
-		claimed, err = h.resolveClaimTarget(ctx,
-			fmt.Sprintf(claimResolveSQL, `translate(upper(a.checkin_code), '01', 'OI') = translate(upper($1), '01', 'OI') LIMIT 2`), code)
-		if err == errAmbiguousCode {
-			writeError(w, http.StatusNotFound, "Kode tidak ditemukan.")
-			return
-		}
-	}
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			writeError(w, http.StatusNotFound, "Kode tidak ditemukan.")
-			return
-		}
 		slog.Error("claim resolve failed", "err", err.Error())
 		writeError(w, http.StatusInternalServerError, "Gagal menautkan janji temu.")
 		return
+	}
+	claimed := claimTarget{
+		ID:              resolved.ID,
+		Status:          resolved.Status,
+		OwnerAccountID:  resolved.OwnerAccountID,
+		StoredPhone:     resolved.PatientPhone,
+		AppointmentTime: resolved.AppointmentTime,
+		FacilityName:    resolved.FacilityName,
+		FacilityID:      resolved.FacilityID,
 	}
 
 	// The phone is the second proof: it must match the number stored at
@@ -386,29 +378,26 @@ func (h *PatientHandler) WithdrawConsent(w http.ResponseWriter, r *http.Request)
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	// Exact match first, folded as a fallback — the same two-query
-	// strategy as the status lookup, the cancel endpoint, and the claim.
-	target, err := h.resolveClaimTarget(ctx, fmt.Sprintf(claimResolveSQL, `upper(a.checkin_code) = upper($1)`), code)
-	if err == errAmbiguousCode {
+	// Exact match first, folded as a fallback — resolved on the blind
+	// index with candidates decrypted in resolveAppointmentByCode.
+	resolved, err := resolveAppointmentByCode(ctx, h.pool, code)
+	if err == errAmbiguousCode || err == pgx.ErrNoRows {
 		writeError(w, http.StatusNotFound, "Kode tidak ditemukan.")
 		return
 	}
-	if err == pgx.ErrNoRows {
-		target, err = h.resolveClaimTarget(ctx,
-			fmt.Sprintf(claimResolveSQL, `translate(upper(a.checkin_code), '01', 'OI') = translate(upper($1), '01', 'OI') LIMIT 2`), code)
-		if err == errAmbiguousCode {
-			writeError(w, http.StatusNotFound, "Kode tidak ditemukan.")
-			return
-		}
-	}
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			writeError(w, http.StatusNotFound, "Kode tidak ditemukan.")
-			return
-		}
 		slog.Error("consent withdraw resolve failed", "err", err.Error())
 		writeError(w, http.StatusInternalServerError, "Gagal menarik persetujuan.")
 		return
+	}
+	target := claimTarget{
+		ID:              resolved.ID,
+		Status:          resolved.Status,
+		OwnerAccountID:  resolved.OwnerAccountID,
+		StoredPhone:     resolved.PatientPhone,
+		AppointmentTime: resolved.AppointmentTime,
+		FacilityName:    resolved.FacilityName,
+		FacilityID:      resolved.FacilityID,
 	}
 
 	// The phone is the second proof, exactly as in the claim: both sides
@@ -506,41 +495,6 @@ func (c claimTarget) response() ClaimedAppointment {
 		AppointmentTime: c.AppointmentTime,
 		Status:          c.Status,
 	}
-}
-
-// resolveClaimTarget runs one lookup and returns the resolved appointment,
-// following lookupBy's ambiguity contract (more than one canonical row →
-// errAmbiguousCode).
-func (h *PatientHandler) resolveClaimTarget(ctx context.Context, query, code string) (claimTarget, error) {
-	rows, err := h.pool.Query(ctx, query, code)
-	if err != nil {
-		return claimTarget{}, err
-	}
-	defer rows.Close()
-
-	var target claimTarget
-	matched := 0
-	for rows.Next() {
-		matched++
-		if matched > 1 {
-			return claimTarget{}, errAmbiguousCode
-		}
-		var storedPhone *string
-		if err := rows.Scan(&target.ID, &target.Status, &target.OwnerAccountID,
-			&storedPhone, &target.AppointmentTime, &target.FacilityName, &target.FacilityID); err != nil {
-			return claimTarget{}, err
-		}
-		if storedPhone != nil {
-			target.StoredPhone = *storedPhone
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return claimTarget{}, err
-	}
-	if matched == 0 {
-		return claimTarget{}, pgx.ErrNoRows
-	}
-	return target, nil
 }
 
 // logPatientEvent writes one hash-chained audit event for a patient-portal

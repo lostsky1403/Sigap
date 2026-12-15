@@ -33,6 +33,17 @@ message PatientInfo {
   string phone = 2;
   optional string gender = 3;      // "L" or "P"
   optional string date_of_birth = 4; // YYYY-MM-DD
+  // Fase 3 slice 1 (field-level encryption): the Go API seals the
+  // patient name/phone under the field key it alone holds, and sends
+  // the envelopes + blind index here. The engine stores them opaque in
+  // patients.full_name_enc / phone_enc / phone_blind and never sees
+  // the key. When these are present the engine writes NO plaintext
+  // patient columns. full_name/phone above remain for validation and
+  // for the medical-record checksum input (slice 2); they are not
+  // persisted by the engine when the sealed form is present.
+  optional string full_name_enc = 5;
+  optional string phone_enc = 6;
+  optional string phone_blind = 7;
 }
 
 message GenerateQueueResponse {

@@ -17,6 +17,7 @@ import (
 
 	pb "github.com/sigap/sigap/apps/api/internal/pb/queueenginepb"
 
+	"github.com/sigap/sigap/apps/api/internal/fieldcrypto"
 	"github.com/sigap/sigap/apps/api/internal/service"
 )
 
@@ -56,12 +57,38 @@ func NewGRPCQueueService(addr string) (service.QueueService, error) {
 }
 
 func (g *grpcQueueService) Generate(ctx context.Context, input service.GenerateInput) (service.GenerateResult, error) {
+	// Fase 3 slice 1: seal the patient name/phone here, in the only
+	// process that holds the field key. The engine stores the
+	// envelopes + blind index opaque and writes no plaintext patient
+	// columns. A missing/broken key fails generation closed — the
+	// alternative (engine writes plaintext) is exactly what this
+	// slice removes.
+	ring, err := fieldcrypto.FromEnv()
+	if err != nil {
+		return service.GenerateResult{}, fmt.Errorf("field encryption unavailable: %w", err)
+	}
+	canonicalPhone, err := fieldcrypto.NormalizePhoneID(input.Patient.Phone)
+	if err != nil {
+		return service.GenerateResult{}, fmt.Errorf("patient phone cannot be canonicalised for blind index: %w", err)
+	}
+	nameEnc, err := ring.Encrypt("patients", "full_name", input.Patient.FullName)
+	if err != nil {
+		return service.GenerateResult{}, err
+	}
+	phoneEnc, err := ring.Encrypt("patients", "phone", canonicalPhone)
+	if err != nil {
+		return service.GenerateResult{}, err
+	}
+	phoneBlind := ring.Blind(fieldcrypto.DomainPhone, canonicalPhone)
 	req := &pb.GenerateQueueRequest{
 		FacilityId:                 input.FacilityID,
 		CheckInExistingAppointment: input.CheckInExistingAppointment,
 		Patient: &pb.PatientInfo{
-			FullName: input.Patient.FullName,
-			Phone:    input.Patient.Phone,
+			FullName:    input.Patient.FullName,
+			Phone:       input.Patient.Phone,
+			FullNameEnc: &nameEnc,
+			PhoneEnc:    &phoneEnc,
+			PhoneBlind:  &phoneBlind,
 		},
 	}
 

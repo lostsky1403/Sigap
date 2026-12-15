@@ -3,7 +3,6 @@ package handler
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
@@ -109,55 +108,31 @@ func (h *PatientHandler) PatientStatusLookup(w http.ResponseWriter, r *http.Requ
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	// The exact match runs first and decides on its own. Folding is a fallback
-	// for a code the citizen mistyped, never a replacement for a correct one.
-	const lookupSQL = `
-		SELECT f.name, a.status, su.name, qt.queue_number, qt.formatted_number, qt.status
-		FROM appointments a
-		JOIN facilities f ON f.id = a.facility_id
-		LEFT JOIN service_units su ON su.id = a.service_unit_id
-		LEFT JOIN queue_tickets qt ON qt.id = a.queue_ticket_id
-		WHERE %s`
-
-	resp, err := h.lookupBy(ctx, fmt.Sprintf(lookupSQL, `upper(a.checkin_code) = upper($1)`), code)
-	if err == errAmbiguousCode {
-		// Two rows share one check-in code. That should be impossible — the
-		// generator is random and the column is meant to be unique — but it can
-		// happen from a manual seed or a restored backup. Answering 500 would
-		// report a server fault to a citizen holding a perfectly valid code, and
-		// answering with either row would disclose one patient's visit to the
-		// holder of another's code. So it fails closed as "not found", exactly
-		// like the ambiguous fold below.
+	// Exact match first, folded as a fallback, ambiguity fails closed
+	// as an indistinguishable "not found" — resolved on the blind
+	// index with candidates decrypted in resolveAppointmentByCode.
+	// The response still carries no PII: the decrypted code/phone stay
+	// inside the resolver and never reach this payload.
+	resolved, err := resolveAppointmentByCode(ctx, h.pool, code)
+	if err == errAmbiguousCode || err == pgx.ErrNoRows {
 		writeError(w, http.StatusNotFound, "Kode tidak ditemukan.")
 		return
 	}
-	if err == pgx.ErrNoRows {
-		// No exact hit. Retry with both sides folded, and accept the result
-		// ONLY when it is unique: two codes differing by a confusable pair both
-		// canonicalise to the same value, and picking either would disclose one
-		// patient's visit status to the holder of the other's code.
-		resp, err = h.lookupBy(
-			ctx,
-			fmt.Sprintf(lookupSQL, `translate(upper(a.checkin_code), '01', 'OI') = translate(upper($1), '01', 'OI') LIMIT 2`),
-			code,
-		)
-		if err == errAmbiguousCode {
-			// Deliberately indistinguishable from "not found": telling the
-			// caller that a code is ambiguous confirms that some code near it
-			// exists, which is the enumeration signal the endpoint refuses to
-			// give.
-			writeError(w, http.StatusNotFound, "Kode tidak ditemukan.")
-			return
-		}
-	}
-
 	if err != nil {
-		if err == pgx.ErrNoRows {
-			writeError(w, http.StatusNotFound, "Kode tidak ditemukan.")
-			return
-		}
 		writeError(w, http.StatusInternalServerError, "Gagal mencari status pasien.")
 		return
+	}
+	resp := PatientStatusResponse{
+		FoundBy:              "checkin_code",
+		FacilityName:         resolved.FacilityName,
+		AppointmentStatus:    resolved.Status,
+		CheckinStatus:        mapCheckinStatus(resolved.Status),
+		QueueNumber:          resolved.QueueNumber,
+		QueueFormattedNumber: resolved.QueueFormatted,
+		QueueStatus:          resolved.QueueStatus,
+	}
+	if resolved.ServiceUnitName != nil {
+		resp.ServiceUnitName = *resolved.ServiceUnitName
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -169,54 +144,6 @@ func (h *PatientHandler) PatientStatusLookup(w http.ResponseWriter, r *http.Requ
 // errAmbiguousCode means more than one appointment canonicalises to the same
 // code, so no single answer would be correct.
 var errAmbiguousCode = errors.New("ambiguous check-in code")
-
-// lookupBy runs one lookup and maps the row onto the public response shape.
-func (h *PatientHandler) lookupBy(ctx context.Context, query, code string) (PatientStatusResponse, error) {
-	var resp PatientStatusResponse
-	var aptStatus *string
-	var suName *string
-	var qNum *int
-	var qFormatted *string
-	var qStatus *string
-
-	rows, err := h.pool.Query(ctx, query, code)
-	if err != nil {
-		return resp, err
-	}
-	defer rows.Close()
-
-	matched := 0
-	for rows.Next() {
-		matched++
-		if matched > 1 {
-			// The query that can return more than one row is the folded one.
-			return resp, errAmbiguousCode
-		}
-		if err := rows.Scan(&resp.FacilityName, &aptStatus, &suName, &qNum, &qFormatted, &qStatus); err != nil {
-			return resp, err
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return resp, err
-	}
-	if matched == 0 {
-		return resp, pgx.ErrNoRows
-	}
-
-	resp.FoundBy = "checkin_code"
-	if aptStatus != nil {
-		resp.AppointmentStatus = *aptStatus
-		resp.CheckinStatus = mapCheckinStatus(*aptStatus)
-	}
-	if suName != nil {
-		resp.ServiceUnitName = *suName
-	}
-	resp.QueueNumber = qNum
-	resp.QueueFormattedNumber = qFormatted
-	resp.QueueStatus = qStatus
-
-	return resp, nil
-}
 
 // extractIP returns the sanitized client IP from TrustedProxy middleware
 // context; falls back to RemoteAddr if the middleware has not run.

@@ -101,6 +101,9 @@ async fn generate(
             phone: phone.to_string(),
             gender: Some("L".to_string()),
             date_of_birth: Some("1990-01-01".to_string()),
+        full_name_enc: None,
+        phone_enc: None,
+        phone_blind: None,
         }),
     };
     sigap_queue_engine::engine::queue::generate_queue_number_tx(pool, req, TEST_SIGNING_SECRET)
