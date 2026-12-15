@@ -40,6 +40,13 @@ var Registry = []Route{
 	// matches; the mux pattern is /api/v1/public/facilities/{id}.
 	{Method: http.MethodGet, Path: "/api/v1/public/facilities/", Prefix: true},
 	{Method: http.MethodGet, Path: "/api/v1/public/service-units"},
+	// Fase 2 node seal: public keys + signed audit checkpoints. No auth,
+	// no policy — the whole point is third-party verification without an
+	// account. Responses carry only hashes, public keys and node
+	// metadata (docs/operations/node-seal.md).
+	{Method: http.MethodGet, Path: "/.well-known/sigap-keys"},
+	{Method: http.MethodGet, Path: "/api/v1/public/audit-checkpoints"},
+	{Method: http.MethodGet, Path: "/api/v1/public/audit-checkpoints/latest"},
 	{Method: http.MethodGet, Path: "/api/v1/public/schedules"},
 	{Method: http.MethodGet, Path: "/api/v1/patient/status"},
 	{Method: http.MethodGet, Path: "/api/v1/patient/appointments"},
