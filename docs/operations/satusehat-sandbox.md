@@ -1,10 +1,13 @@
 # SATUSEHAT Sandbox — operator guide (Fase 4)
 
-Status: **client library only, NOT_CONNECTED.** `apps/api/internal/satusehat`
-implements the per-facility client (OAuth2 `client_credentials`, cached
-token, Patient IHS lookup via MPI, Encounter create/update) with mock-server
-tests. There is no HTTP route, no database write, no NIK collection, and no
-configured credential anywhere. Production is untouched by this slice.
+Status: **client library only, NOT_CONNECTED; sandbox smoke proven
+2026-12-30.** `apps/api/internal/satusehat` implements the per-facility
+client (OAuth2 `client_credentials`, cached token, Patient IHS lookup via
+MPI, Encounter create/update) with mock-server tests. The sandbox flow was
+proven end to end from the operator's laptop (see "Sandbox smoke evidence"
+below), but there is still no HTTP route, no database write, no NIK
+collection, and no wired caller in the live stack. Production is untouched
+by this slice.
 
 ## Boundaries (do not cross without a new decision)
 
@@ -108,3 +111,73 @@ client backs off for a minute instead of hammering.
   (`booked→planned`, `checked_in→in-progress`, `completed→finished`,
   `cancelled/no_show→cancelled`); unknown words are an error. Corrections
   PUT the same Encounter id.
+
+## Sandbox smoke evidence (2026-12-16 → 2026-12-30)
+
+The sandbox was smoked from the operator's laptop on an Indonesian
+network with published dummy data only. No secret, token, or dummy NIK is
+recorded here.
+
+History:
+
+- **2026-12-16:** token HTTP 200, but every FHIR call (Organization
+  detail/search/create, Location search/create, Patient search/detail)
+  failed HTTP 500 with the identical gateway fault
+  `ServiceCallout SC-PostProcessor ... ResponseCode 404 is treated as
+  error`. The access type was verified as **Fasyankes**, the correct
+  profile (Patient GET/PATCH, Encounter GET/PATCH/POST/PUT); the fault
+  was sandbox Organization provisioning on the SATUSEHAT side, not the
+  request shape or credentials.
+- **2026-12-17:** Patient lookup then answered HTTP 404
+  OperationOutcome "Unable to process response." Escalated to the
+  Kemenkes helpdesk with transcripts and screenshots.
+- **2026-12-20:** helpdesk forwarded the report to the related team as
+  ticket **#TICKET-0003115433**.
+- **2026-12-24:** helpdesk asked to retry following the sandbox
+  access-code guide. The guide only covers reading the sandbox codes and
+  choosing the access type, both already done; provisioning was not
+  stated fixed.
+- **2026-12-30:** retest passed end to end — **SMOKE OK**:
+
+  | Step | Result |
+  | --- | --- |
+  | Token | HTTP 200 |
+  | Organization detail / sub-org search | HTTP 200 (existing sub-org reused) |
+  | Location search | HTTP 200 (existing Location reused) |
+  | Patient dummy MPI search | HTTP 200, IHS ending `…5538` |
+  | Encounter create (`arrived`) | HTTP 201 |
+  | Condition create (ICD-10 `Z02.9`) | HTTP 201 |
+  | Encounter update (`finished`) | HTTP 200 |
+
+Lessons that cost iterations, keep them:
+
+- **`serviceProvider` is the parent Organization**, not the registered
+  sub-organization; the sub-org id is rejected
+  (`wrong organization ID provided by serviceProvider`). The Encounter
+  identifier system likewise uses the parent Organization ID.
+- **Datetimes must be real ISO 8601 with colons and not in the
+  future.** On Windows, .NET custom-format `:` is replaced by the locale
+  time separator (`.` on the operator laptop produced
+  `2026-12-30T06.59.22Z`, rejected); format with `InvariantCulture`.
+  Start/end a few minutes in the past so clock skew cannot make the
+  period a future date.
+- **Updating an Encounter to `finished` requires `diagnosis`**, and
+  `diagnosis.condition` must reference a Condition already stored on
+  the server — create the Condition first (dummy ICD-10 `Z02.9`,
+  category `encounter-diagnosis`), then PUT the Encounter with
+  `diagnosis.use` = `DD` (Discharge diagnosis), rank 1.
+- **The diagnosis-role coding system is
+  `http://terminology.hl7.org/CodeSystem/diagnosis-role`.** The official
+  Kemenkes Encounter page example writes
+  `https://www.hl7.org/fhir/Codesystem-diagnosis-role`, which their own
+  sandbox server rejects as an invalid coding system; do not "fix" the
+  value back to the documentation example.
+- **Egress matters:** from the production VPS the sandbox token endpoint
+  answers HTTP 403 HTML before authentication (WAF/geo block on that
+  egress), while the same credentials succeed from an Indonesian
+  network. A wired client on that VPS will hit the same 403 until an
+  accepted egress exists; smoke from an Indonesian network meanwhile.
+
+Still open after the smoke: wiring a caller, the external-identifiers
+write path (permission + audit), accepted egress for the server, and
+production activation per facility — each a separate decided slice.
