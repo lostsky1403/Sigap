@@ -157,8 +157,14 @@ func TestCreateAndUpdateEncounterPayload(t *testing.T) {
 	if result.ID != "enc-1" || result.VersionID != "1" || lastMethod != http.MethodPost {
 		t.Fatalf("result=%+v method=%s", result, lastMethod)
 	}
-	if lastBody["status"] != EncounterInProgress {
+	// checked_in maps to arrived: the status the 2026-12-30 sandbox
+	// smoke created the Encounter with.
+	if lastBody["status"] != EncounterArrived {
 		t.Fatalf("status = %v", lastBody["status"])
+	}
+	identifier := lastBody["identifier"].([]any)[0].(map[string]any)
+	if identifier["system"] != EncounterIdentifierSystemPrefix+"org-sandbox-1" || identifier["value"] != "appt-1" {
+		t.Fatalf("identifier = %v", identifier)
 	}
 	subject := lastBody["subject"].(map[string]any)
 	if subject["reference"] != "Patient/P1000000001" {
@@ -179,13 +185,27 @@ func TestCreateAndUpdateEncounterPayload(t *testing.T) {
 		}
 	}
 
+	// Finished without a stored Condition is refused locally: the
+	// sandbox rejects it, so the client must not spend the call.
 	in.Status = EncounterFinished
+	if _, err := client.UpdateEncounter(context.Background(), "enc-1", in); err == nil {
+		t.Fatal("finished Encounter without diagnosis accepted")
+	}
+	in.DiagnosisConditionID = "cond-1"
 	result, err = client.UpdateEncounter(context.Background(), "enc-1", in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if result.VersionID != "2" || lastMethod != http.MethodPut || lastBody["id"] != "enc-1" {
 		t.Fatalf("update result=%+v method=%s id=%v", result, lastMethod, lastBody["id"])
+	}
+	diagnosis := lastBody["diagnosis"].([]any)[0].(map[string]any)
+	if diagnosis["condition"].(map[string]any)["reference"] != "Condition/cond-1" {
+		t.Fatalf("diagnosis = %v", diagnosis)
+	}
+	use := diagnosis["use"].(map[string]any)["coding"].([]any)[0].(map[string]any)
+	if use["system"] != DiagnosisRoleSystem || use["code"] != DiagnosisUseDischarge {
+		t.Fatalf("diagnosis.use = %v", use)
 	}
 }
 

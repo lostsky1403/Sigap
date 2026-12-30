@@ -29,6 +29,8 @@ import (
 	"github.com/sigap/sigap/apps/api/internal/migrate"
 	"github.com/sigap/sigap/apps/api/internal/notification"
 	"github.com/sigap/sigap/apps/api/internal/router"
+	"github.com/sigap/sigap/apps/api/internal/satusehat"
+	"github.com/sigap/sigap/apps/api/internal/satusehatsync"
 	"github.com/sigap/sigap/apps/api/internal/service"
 )
 
@@ -215,6 +217,21 @@ func registerAuditRoutes(mux *http.ServeMux, auditH *handler.AuditHandler) {
 // registerSealRoutes registers the Fase 2 public seal surface: node
 // public keys (discovery) and signed audit checkpoints. Named function
 // for the same routing-test reason as registerPublicCatalogRoutes.
+// registerSatusehatRoutes registers the Fase 4 SATUSEHAT admin
+// surface. Named function for the same routing-test reason as
+// registerAdminRoutes. The routes exist whether or not the flag is
+// on; with the flag off the handler holds a nil sync service and
+// answers an honest 503, while the router Registry policies still
+// gate who may ask.
+func registerSatusehatRoutes(mux *http.ServeMux, h *handler.SatusehatHandler) {
+	mux.HandleFunc("/api/v1/admin/patients/", enableCORS(h.PatientsRouter))
+	mux.HandleFunc("/api/v1/admin/satusehat/sync", enableCORS(h.SyncRouter))
+	slog.Info("satusehat routes registered", "paths", []string{
+		"/api/v1/admin/patients/",
+		"/api/v1/admin/satusehat/sync",
+	})
+}
+
 func registerSealRoutes(mux *http.ServeMux, sealH *handler.SealHandler) {
 	mux.HandleFunc("/.well-known/sigap-keys", enableCORS(sealH.PublicKeys))
 	mux.HandleFunc("/api/v1/public/audit-checkpoints", enableCORS(sealH.PublicCheckpoints))
@@ -400,6 +417,36 @@ func main() {
 	if dbPool != nil {
 		adminH = handler.NewAdminHandler(dbPool).WithAudit(auditSvc).WithFacilityScopeResolver(auth.NewDBFacilityScope(dbPool)).WithQueueService(svc)
 		slog.Info("admin handler enabled")
+	}
+
+	// Fase 4 SATUSEHAT wiring, behind SIGAP_SATUSEHAT_ENABLED
+	// (default off). Flag off: LoadRegistry returns nil without
+	// reading the configuration file, no sync service is built, the
+	// completion hooks stay unwired, no worker runs, and the admin
+	// routes answer 503 — zero behaviour change. Flag on: a missing
+	// or invalid configuration file refuses the boot, because an
+	// operator who flipped the flag must not believe visits are
+	// syncing when the wiring is inert.
+	satusehatRegistry, err := satusehat.LoadRegistry()
+	if err != nil {
+		slog.Error("satusehat configuration invalid; refusing to start", "err", err)
+		fmt.Fprintln(os.Stderr, "FATAL: satusehat configuration invalid:", err)
+		os.Exit(1)
+	}
+	var satusehatSync *satusehatsync.Service
+	if satusehatRegistry != nil {
+		if dbPool == nil {
+			slog.Error("satusehat enabled but no database connection; refusing to start")
+			fmt.Fprintln(os.Stderr, "FATAL: SIGAP_SATUSEHAT_ENABLED is on but SIGAP_DATABASE_URL is not reachable")
+			os.Exit(1)
+		}
+		satusehatSync = satusehatsync.NewService(dbPool, auditSvc, satusehatRegistry)
+		if adminH != nil {
+			adminH.WithSatusehatSync(satusehatSync)
+		}
+		slog.Info("satusehat sync enabled", "facilities", satusehatRegistry.FacilityIDs())
+	} else {
+		slog.Info("satusehat sync disabled (SIGAP_SATUSEHAT_ENABLED off)")
 	}
 
 	// Load auth config and select provider.
@@ -589,6 +636,13 @@ func main() {
 		// handler does no second authz check.
 		auditH := handler.NewAuditHandler(dbPool).WithAudit(auditSvc)
 		registerAuditRoutes(mux, auditH)
+
+		// Fase 4 SATUSEHAT admin surface. satusehatSync is nil while
+		// the flag is off; the handler then answers 503 honestly.
+		satusehatH := handler.NewSatusehatHandler(dbPool, satusehatSync).
+			WithAudit(auditSvc).
+			WithFacilityScopeResolver(auth.NewDBFacilityScope(dbPool))
+		registerSatusehatRoutes(mux, satusehatH)
 	} else {
 		slog.Warn("admin handler skipped: no database connection")
 	}
@@ -629,11 +683,23 @@ func main() {
 		MaxHeaderBytes:    1 << 20, // 1MB
 	}
 
+	// SATUSEHAT outbox worker: a goroutine in the api process, only
+	// while the flag is on. It drains satusehat_encounter_sync on
+	// the configured interval; a failed sync never touches the visit
+	// itself, which completed before its row existed.
+	workerCtx, stopWorker := context.WithCancel(context.Background())
+	defer stopWorker()
+	if satusehatSync != nil {
+		go satusehatSync.Run(workerCtx, satusehat.SyncInterval())
+		slog.Info("satusehat sync worker started", "interval", satusehat.SyncInterval().String())
+	}
+
 	// Graceful shutdown on SIGTERM/SIGINT.
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		<-quit
+		stopWorker()
 		slog.Info("shutdown signal received, draining connections")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()

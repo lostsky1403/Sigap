@@ -115,6 +115,10 @@
 		{ value: 'notification.summary', label: 'Ringkasan notifikasi dilihat' },
 		{ value: 'notification.retry', label: 'Pengiriman notifikasi diulang' },
 		{ value: 'notification.cancel', label: 'Notifikasi dibatalkan' },
+		{ value: 'patient.identifier.recorded', label: 'Nomor identitas pasien dicatat' },
+		{ value: 'satusehat.encounter.synced', label: 'Kunjungan tersinkron ke SATUSEHAT' },
+		{ value: 'satusehat.encounter.sync_failed', label: 'Sinkronisasi SATUSEHAT gagal' },
+		{ value: 'satusehat.encounter.sync_skipped', label: 'Sinkronisasi SATUSEHAT dilewati' },
 		{ value: 'authz.denied', label: 'Akses ditolak (otorisasi)' },
 		{ value: 'audit.list', label: 'Log audit dibaca' },
 		{ value: 'audit.chain.genesis', label: 'Rantai audit v2 dimulai' }

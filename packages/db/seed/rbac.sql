@@ -242,3 +242,28 @@ INSERT INTO role_permissions (role_id, permission_id)
 SELECT r.id, p.id FROM role_ids r CROSS JOIN perm_ids p
 WHERE r.name IN ('operator','viewer') AND p.key = 'practitioner.read'
 ON CONFLICT (role_id, permission_id) DO NOTHING;
+
+-- ---------------------------------------------------------------------------
+-- SATUSEHAT wiring permissions (Fase 4, migration 0028).
+-- Mirrors packages/db/migrations/0028_satusehat_sync.sql, which is the
+-- production source of truth for these keys. Dev parity only: both keys
+-- go to super_admin and facility_admin only — recording a NIK/IHS and
+-- reading per-visit sync status are not operator/viewer surfaces.
+-- Idempotent; existing rows are NOT modified.
+-- ---------------------------------------------------------------------------
+
+INSERT INTO permissions (key, description) VALUES
+  ('patient.identifier.manage', 'Record or replace a patient NIK / Nomor IHS (sealed external identifier)'),
+  ('satusehat.sync.read', 'View SATUSEHAT Encounter sync status per visit')
+ON CONFLICT (key) DO NOTHING;
+
+WITH role_ids AS (
+  SELECT id, name FROM roles WHERE name IN ('super_admin','facility_admin')
+),
+perm_ids AS (
+  SELECT id, key FROM permissions WHERE key IN ('patient.identifier.manage', 'satusehat.sync.read')
+)
+INSERT INTO role_permissions (role_id, permission_id)
+SELECT r.id, p.id FROM role_ids r CROSS JOIN perm_ids p
+WHERE r.name IN ('super_admin','facility_admin')
+ON CONFLICT (role_id, permission_id) DO NOTHING;

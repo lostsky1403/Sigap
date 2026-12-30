@@ -132,6 +132,16 @@ var Registry = []Route{
 	{Method: http.MethodGet, Path: "/api/v1/admin/users", RequiredPolicy: "user.read"},
 	{Method: http.MethodGet, Path: "/api/v1/admin/users/", Prefix: true, RequiredPolicy: "user.read"},
 	{Method: http.MethodPatch, Path: "/api/v1/admin/users/", Prefix: true, RequiredPolicy: "user.manage"},
+	// Fase 4 SATUSEHAT wiring (migration 0028). The routes are always
+	// declared so the policies below always run; while
+	// SIGAP_SATUSEHAT_ENABLED is off the handler answers an honest
+	// 503 and nothing else changes (no config read, no enqueue, no
+	// worker). Recording a NIK/IHS is gated on the dedicated
+	// patient.identifier.manage key (super_admin + facility_admin);
+	// the sync status list on satusehat.sync.read.
+	{Method: http.MethodPut, Path: "/api/v1/admin/patients/", Prefix: true, PHI: true, RequiredPolicy: "patient.identifier.manage"},
+	{Method: http.MethodGet, Path: "/api/v1/admin/patients/", Prefix: true, PHI: true, RequiredPolicy: "patient.identifier.manage"},
+	{Method: http.MethodGet, Path: "/api/v1/admin/satusehat/sync", PHI: true, RequiredPolicy: "satusehat.sync.read"},
 }
 
 // IsAllowListed reports whether a path bypasses authorization.
