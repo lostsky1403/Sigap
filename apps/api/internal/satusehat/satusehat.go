@@ -1,14 +1,21 @@
 // Package satusehat is the Fase 4 SATUSEHAT client library.
 //
 // Scope, deliberately narrow: OAuth2 client_credentials with a cached
-// token, Patient IHS lookup through the MPI (by NIK), and Encounter
-// create/update from a SIGAP appointment snapshot. There is no HTTP
-// route, no database write, and no NIK collection or storage here: a
-// caller must already hold a NIK under its own lawful basis, and the
-// lookup returns only the IHS number. Clinical resources (Condition,
-// Observation, Procedure, MedicationRequest) are not implemented —
-// SIGAP has no clinical module yet, and fabricating clinical content
-// to fill a FHIR payload is never acceptable.
+// token, Patient IHS lookup through the MPI (by NIK), Encounter
+// create/update, and Condition create for a diagnosis the caller
+// already holds. The wired caller lives in internal/satusehatsync
+// behind SIGAP_SATUSEHAT_ENABLED (registry.go); this package still
+// has no HTTP route and no database write, and never collects or
+// stores a NIK: a caller must already hold one under its own lawful
+// basis, and the lookup returns only the IHS number. Observation,
+// Procedure and MedicationRequest are not implemented — SIGAP has no
+// clinical module yet, and fabricating clinical content to fill a
+// FHIR payload is never acceptable. Condition exists only because
+// the 2026-12-30 sandbox smoke proved an Encounter cannot move to
+// 'finished' without a stored Condition to reference; SIGAP records
+// no diagnosis today, so the wired worker creates none and leaves
+// the Encounter 'arrived' (awaiting_diagnosis) instead of inventing
+// one.
 //
 // Credentials belong to exactly one facility Organization. They come
 // from the environment or a mode-0600 file, never from the database,
@@ -53,9 +60,20 @@ const (
 const (
 	NIKIdentifierSystem = "https://fhir.kemkes.go.id/id/nik"
 	IHSIdentifierSystem = "https://fhir.kemkes.go.id/id/patient-ihs-number"
-	// AppointmentIdentifierSystem namespaces the SIGAP appointment id
-	// carried on an Encounter so a correction can find its resource.
-	AppointmentIdentifierSystem = "urn:sigap:appointment"
+	// EncounterIdentifierSystemPrefix namespaces the SIGAP visit id
+	// carried on an Encounter: the system is this prefix plus the
+	// PARENT Organization id, per the 2026-12-30 sandbox smoke (a
+	// sub-organization id, here and in serviceProvider, is rejected).
+	EncounterIdentifierSystemPrefix = "http://sys-ids.kemkes.go.id/encounter/"
+	// DiagnosisRoleSystem codes Encounter.diagnosis.use. The official
+	// Kemenkes Encounter example writes a different system URI that
+	// their own sandbox rejects; this is the value the smoke proved.
+	DiagnosisRoleSystem = "http://terminology.hl7.org/CodeSystem/diagnosis-role"
+	// DiagnosisUseDischarge is the diagnosis.use code for the
+	// discharge (final) diagnosis, rank 1.
+	DiagnosisUseDischarge = "DD"
+	// ICD10System codes Condition.code.
+	ICD10System = "http://hl7.org/fhir/sid/icd-10"
 )
 
 var (
@@ -514,30 +532,52 @@ func isAllDigits(s string) bool {
 }
 
 // Encounter statuses SIGAP maps onto (FHIR R4 Encounter.status subset
-// used by the queue/appointment lifecycle).
+// used by the queue/appointment lifecycle). Arrived is the status the
+// sandbox smoke created with; a visit with no recorded diagnosis
+// stays arrived rather than being finished on fabricated content.
 const (
 	EncounterPlanned    = "planned"
+	EncounterArrived    = "arrived"
 	EncounterInProgress = "in-progress"
 	EncounterFinished   = "finished"
 	EncounterCancelled  = "cancelled"
 )
 
+// StatusPeriod is one Encounter.statusHistory entry.
+type StatusPeriod struct {
+	Status   string
+	StartsAt time.Time
+	EndsAt   time.Time // optional; zero omits period.end
+}
+
 // EncounterInput is the SIGAP-side snapshot an Encounter is built
-// from. Only references and lifecycle data travel; no clinical
-// content exists in SIGAP yet, so none is sent.
+// from. Only references and lifecycle data travel; clinical content
+// travels only as a reference to a Condition the caller already
+// created from a real recorded diagnosis.
 type EncounterInput struct {
-	// AppointmentID is the SIGAP appointment id, carried as an
-	// Encounter identifier for later correction (PUT same id).
-	AppointmentID string
-	PatientIHS    string
+	// IdentifierValue is the SIGAP visit id (queue ticket or
+	// appointment id), carried under
+	// EncounterIdentifierSystemPrefix+parent Organization so a
+	// correction can find its resource.
+	IdentifierValue string
+	PatientIHS      string
 	// OrganizationID may be empty (the client's facility is used);
-	// a different value is refused locally.
+	// a different value is refused locally. This must be the PARENT
+	// Organization (see registry.go).
 	OrganizationID  string
 	LocationID      string // optional SATUSEHAT Location id
 	PractitionerIHS string // optional
 	Status          string
 	StartsAt        time.Time
 	EndsAt          time.Time // optional
+	// History, when set, is sent as statusHistory verbatim. When
+	// empty, a single entry for Status starting at StartsAt is sent.
+	History []StatusPeriod
+	// DiagnosisConditionID references an already-stored Condition.
+	// Required for Status=finished: the sandbox rejects a finished
+	// Encounter without diagnosis, so this client refuses locally
+	// first instead of spending a call to learn it.
+	DiagnosisConditionID string
 }
 
 // AppointmentSnapshot is the minimal SIGAP appointment shape the
@@ -559,7 +599,9 @@ func MapAppointmentStatus(sigapStatus string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(sigapStatus)) {
 	case "booked", "scheduled", "confirmed", "planned", "waiting":
 		return EncounterPlanned, nil
-	case "checked_in", "checked-in", "in_progress", "in-progress", "called", "serving":
+	case "checked_in", "checked-in", "queued", "arrived":
+		return EncounterArrived, nil
+	case "in_progress", "in-progress", "called", "serving", "in_service":
 		return EncounterInProgress, nil
 	case "completed", "finished", "done":
 		return EncounterFinished, nil
@@ -577,7 +619,7 @@ func EncounterFromAppointment(snap AppointmentSnapshot) (EncounterInput, error) 
 		return EncounterInput{}, err
 	}
 	return EncounterInput{
-		AppointmentID:   snap.ID,
+		IdentifierValue: snap.ID,
 		PatientIHS:      snap.PatientIHS,
 		LocationID:      snap.LocationID,
 		PractitionerIHS: snap.PractitionerIHS,
@@ -585,6 +627,14 @@ func EncounterFromAppointment(snap AppointmentSnapshot) (EncounterInput, error) 
 		StartsAt:        snap.StartsAt,
 		EndsAt:          snap.EndsAt,
 	}, nil
+}
+
+// fhirDateTime renders an instant the way the sandbox accepts: real
+// ISO 8601 with colons (RFC 3339), in UTC. The smoke's rejected
+// payloads carried locale separators ('2026-12-30T06.59.22Z'); Go's
+// RFC3339 formatting cannot produce those.
+func fhirDateTime(t time.Time) string {
+	return t.UTC().Format(time.RFC3339)
 }
 
 func (c *Client) buildEncounter(in EncounterInput) (map[string]any, error) {
@@ -599,15 +649,28 @@ func (c *Client) buildEncounter(in EncounterInput) (map[string]any, error) {
 		return nil, errors.New("satusehat: Encounter requires a patient IHS number")
 	}
 	switch in.Status {
-	case EncounterPlanned, EncounterInProgress, EncounterFinished, EncounterCancelled:
+	case EncounterPlanned, EncounterArrived, EncounterInProgress, EncounterFinished, EncounterCancelled:
 	default:
 		return nil, fmt.Errorf("satusehat: unsupported Encounter status %q", in.Status)
+	}
+	if in.Status == EncounterFinished && strings.TrimSpace(in.DiagnosisConditionID) == "" {
+		return nil, errors.New("satusehat: finished Encounter requires a stored Condition diagnosis (sandbox rejects finished without diagnosis)")
 	}
 	if in.StartsAt.IsZero() {
 		return nil, errors.New("satusehat: Encounter requires a start time")
 	}
 	if !in.EndsAt.IsZero() && in.EndsAt.Before(in.StartsAt) {
 		return nil, errors.New("satusehat: Encounter end precedes its start")
+	}
+	// The sandbox rejects future period datetimes. A small skew
+	// allowance covers clock drift; beyond it the caller's snapshot
+	// is wrong and must not be sent.
+	now := c.cfg.Now()
+	if in.StartsAt.After(now.Add(5 * time.Minute)) {
+		return nil, errors.New("satusehat: Encounter start is in the future")
+	}
+	if !in.EndsAt.IsZero() && in.EndsAt.After(now.Add(5*time.Minute)) {
+		return nil, errors.New("satusehat: Encounter end is in the future")
 	}
 
 	enc := map[string]any{
@@ -620,25 +683,61 @@ func (c *Client) buildEncounter(in EncounterInput) (map[string]any, error) {
 		},
 		"subject":         map[string]any{"reference": "Patient/" + in.PatientIHS},
 		"serviceProvider": map[string]any{"reference": "Organization/" + org},
-		"period":          map[string]any{"start": in.StartsAt.UTC().Format(time.RFC3339)},
+		"period":          map[string]any{"start": fhirDateTime(in.StartsAt)},
 	}
-	if strings.TrimSpace(in.AppointmentID) != "" {
+	if strings.TrimSpace(in.IdentifierValue) != "" {
 		enc["identifier"] = []map[string]any{{
-			"system": AppointmentIdentifierSystem,
-			"value":  in.AppointmentID,
+			"system": EncounterIdentifierSystemPrefix + org,
+			"value":  in.IdentifierValue,
 		}}
 	}
 	if !in.EndsAt.IsZero() {
-		enc["period"].(map[string]any)["end"] = in.EndsAt.UTC().Format(time.RFC3339)
+		enc["period"].(map[string]any)["end"] = fhirDateTime(in.EndsAt)
 	}
+	history := in.History
+	if len(history) == 0 {
+		history = []StatusPeriod{{Status: in.Status, StartsAt: in.StartsAt, EndsAt: in.EndsAt}}
+	}
+	hist := make([]map[string]any, 0, len(history))
+	for _, h := range history {
+		if h.StartsAt.IsZero() {
+			return nil, errors.New("satusehat: Encounter statusHistory entry requires a start time")
+		}
+		period := map[string]any{"start": fhirDateTime(h.StartsAt)}
+		if !h.EndsAt.IsZero() {
+			period["end"] = fhirDateTime(h.EndsAt)
+		}
+		hist = append(hist, map[string]any{"status": h.Status, "period": period})
+	}
+	enc["statusHistory"] = hist
 	if strings.TrimSpace(in.PractitionerIHS) != "" {
 		enc["participant"] = []map[string]any{{
+			"type": []map[string]any{{
+				"coding": []map[string]any{{
+					"system":  "http://terminology.hl7.org/CodeSystem/v3-ParticipationType",
+					"code":    "ATND",
+					"display": "attender",
+				}},
+			}},
 			"individual": map[string]any{"reference": "Practitioner/" + in.PractitionerIHS},
 		}}
 	}
 	if strings.TrimSpace(in.LocationID) != "" {
 		enc["location"] = []map[string]any{{
 			"location": map[string]any{"reference": "Location/" + in.LocationID},
+		}}
+	}
+	if strings.TrimSpace(in.DiagnosisConditionID) != "" {
+		enc["diagnosis"] = []map[string]any{{
+			"condition": map[string]any{"reference": "Condition/" + in.DiagnosisConditionID},
+			"use": map[string]any{
+				"coding": []map[string]any{{
+					"system":  DiagnosisRoleSystem,
+					"code":    DiagnosisUseDischarge,
+					"display": "Discharge diagnosis",
+				}},
+			},
+			"rank": 1,
 		}}
 	}
 	return enc, nil
@@ -650,7 +749,7 @@ type EncounterResult struct {
 	VersionID string
 }
 
-func parseEncounterResult(body []byte) (EncounterResult, error) {
+func parseResourceResult(body []byte, resource string) (EncounterResult, error) {
 	var parsed struct {
 		ResourceType string `json:"resourceType"`
 		ID           string `json:"id"`
@@ -659,7 +758,7 @@ func parseEncounterResult(body []byte) (EncounterResult, error) {
 		} `json:"meta"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil || parsed.ID == "" {
-		return EncounterResult{}, errors.New("satusehat: Encounter response carried no id")
+		return EncounterResult{}, fmt.Errorf("satusehat: %s response carried no id", resource)
 	}
 	return EncounterResult{ID: parsed.ID, VersionID: parsed.Meta.VersionID}, nil
 }
@@ -674,7 +773,7 @@ func (c *Client) CreateEncounter(ctx context.Context, in EncounterInput) (Encoun
 	if err != nil {
 		return EncounterResult{}, err
 	}
-	return parseEncounterResult(body)
+	return parseResourceResult(body, "Encounter")
 }
 
 // UpdateEncounter PUTs a correction/lifecycle change to the same
@@ -692,5 +791,66 @@ func (c *Client) UpdateEncounter(ctx context.Context, encounterID string, in Enc
 	if err != nil {
 		return EncounterResult{}, err
 	}
-	return parseEncounterResult(body)
+	return parseResourceResult(body, "Encounter")
+}
+
+// ConditionInput is a recorded diagnosis the caller already holds.
+// SIGAP has no clinical module today, so nothing in the wired worker
+// constructs one yet; the type exists so that when a diagnosis is
+// recorded, the finished-Encounter sequence the sandbox proved
+// (create Condition, then PUT Encounter referencing it) has a home
+// that cannot be filled with invented content by accident: every
+// field is required.
+type ConditionInput struct {
+	PatientIHS  string
+	EncounterID string
+	ICD10Code   string
+	Display     string
+	RecordedAt  time.Time
+}
+
+// CreateCondition POSTs an encounter-diagnosis Condition.
+func (c *Client) CreateCondition(ctx context.Context, in ConditionInput) (EncounterResult, error) {
+	if strings.TrimSpace(in.PatientIHS) == "" || strings.TrimSpace(in.EncounterID) == "" ||
+		strings.TrimSpace(in.ICD10Code) == "" || strings.TrimSpace(in.Display) == "" {
+		return EncounterResult{}, errors.New("satusehat: Condition requires patient IHS, Encounter id, ICD-10 code and display")
+	}
+	if in.RecordedAt.IsZero() {
+		return EncounterResult{}, errors.New("satusehat: Condition requires a recorded time")
+	}
+	if in.RecordedAt.After(c.cfg.Now().Add(5 * time.Minute)) {
+		return EncounterResult{}, errors.New("satusehat: Condition recorded time is in the future")
+	}
+	payload := map[string]any{
+		"resourceType": "Condition",
+		"clinicalStatus": map[string]any{
+			"coding": []map[string]any{{
+				"system":  "http://terminology.hl7.org/CodeSystem/condition-clinical",
+				"code":    "active",
+				"display": "Active",
+			}},
+		},
+		"category": []map[string]any{{
+			"coding": []map[string]any{{
+				"system":  "http://terminology.hl7.org/CodeSystem/condition-category",
+				"code":    "encounter-diagnosis",
+				"display": "Encounter Diagnosis",
+			}},
+		}},
+		"code": map[string]any{
+			"coding": []map[string]any{{
+				"system":  ICD10System,
+				"code":    strings.TrimSpace(in.ICD10Code),
+				"display": strings.TrimSpace(in.Display),
+			}},
+		},
+		"subject":      map[string]any{"reference": "Patient/" + in.PatientIHS},
+		"encounter":    map[string]any{"reference": "Encounter/" + in.EncounterID},
+		"recordedDate": fhirDateTime(in.RecordedAt),
+	}
+	_, body, err := c.doFHIR(ctx, http.MethodPost, "/Condition", nil, payload, "Condition")
+	if err != nil {
+		return EncounterResult{}, err
+	}
+	return parseResourceResult(body, "Condition")
 }

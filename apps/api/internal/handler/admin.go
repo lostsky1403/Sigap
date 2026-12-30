@@ -19,6 +19,7 @@ import (
 	"github.com/sigap/sigap/apps/api/internal/events"
 	"github.com/sigap/sigap/apps/api/internal/identity"
 	"github.com/sigap/sigap/apps/api/internal/notification"
+	"github.com/sigap/sigap/apps/api/internal/satusehatsync"
 	"github.com/sigap/sigap/apps/api/internal/service"
 )
 
@@ -32,6 +33,10 @@ type AdminHandler struct {
 	grantResolver auth.FacilityGrantResolver
 	orgScope      auth.OrganizationScope
 	queueSvc      service.QueueService
+	// satusehatSync is non-nil only while SIGAP_SATUSEHAT_ENABLED is
+	// on. Nil means completed visits enqueue nothing: flag off is
+	// zero behaviour change, by construction.
+	satusehatSync *satusehatsync.Service
 }
 
 // NewAdminHandler creates an admin handler backed by a pgx pool.
@@ -51,6 +56,38 @@ func (h *AdminHandler) WithAudit(a *audit.Service) *AdminHandler {
 func (h *AdminHandler) WithQueueService(s service.QueueService) *AdminHandler {
 	h.queueSvc = s
 	return h
+}
+
+// WithSatusehatSync attaches the SATUSEHAT sync service so completed
+// visits enqueue an Encounter sync row. main calls this only when
+// SIGAP_SATUSEHAT_ENABLED is on; leaving it unset keeps the queue and
+// appointment completion paths byte-for-byte as they were.
+func (h *AdminHandler) WithSatusehatSync(s *satusehatsync.Service) *AdminHandler {
+	h.satusehatSync = s
+	return h
+}
+
+// enqueueSatusehatTicket / enqueueSatusehatAppointment are the
+// completion hooks. Best-effort: the visit has already committed, so
+// an enqueue failure is logged, never surfaced to the operator as a
+// failed completion. A missing precondition is not an error here —
+// the service records a skipped row naming the reason.
+func (h *AdminHandler) enqueueSatusehatTicket(ctx context.Context, ticketID string) {
+	if h.satusehatSync == nil {
+		return
+	}
+	if err := h.satusehatSync.EnqueueCompletedTicket(ctx, ticketID); err != nil {
+		slog.Warn("satusehat sync enqueue failed", "queue_ticket_id", ticketID, "err", err)
+	}
+}
+
+func (h *AdminHandler) enqueueSatusehatAppointment(ctx context.Context, appointmentID string) {
+	if h.satusehatSync == nil {
+		return
+	}
+	if err := h.satusehatSync.EnqueueCompletedAppointment(ctx, appointmentID); err != nil {
+		slog.Warn("satusehat sync enqueue failed", "appointment_id", appointmentID, "err", err)
+	}
 }
 
 // WithFacilityScopeResolver attaches the facility scope resolver. When nil,
@@ -1530,6 +1567,11 @@ func (h *AdminHandler) UpdateQueueStatus(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	if req.Status == "completed" {
+		// Kunjungan selesai: in_service -> completed is the one point
+		// walk-ins and checked-in appointments both pass through.
+		h.enqueueSatusehatTicket(ctx, id)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"data": map[string]any{
@@ -3531,6 +3573,11 @@ func (h *AdminHandler) UpdateAppointmentStatus(w http.ResponseWriter, r *http.Re
 	if ticketID != "" {
 		data["queue_ticket_id"] = ticketID
 		data["formatted_number"] = formattedNumber
+	}
+	if status == "completed" {
+		// Converges on the queue-ticket row when the appointment has
+		// a ticket, so completing both records syncs once.
+		h.enqueueSatusehatAppointment(ctx, id)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,

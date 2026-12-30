@@ -2,7 +2,7 @@ package notification
 
 // Fresh-chain migration tests. The historical 0011 transition tests in
 // migration_transition_test.go deliberately stage only 0001..0011; these tests
-// cover the CURRENT 0001..0027 chain through the real runner, its version-only
+// cover the CURRENT 0001..0028 chain through the real runner, its version-only
 // ledger, checksum recording, ordering and idempotency.
 //
 // Requires DATABASE_URL (a server connection with CREATEDB); skips when unset.
@@ -47,11 +47,11 @@ func sha256File(t *testing.T, path string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// TestFreshMigrationChain_0027 verifies that the real runner applies every
-// migration 0001..0027 exactly once in forward order, records the correct
+// TestFreshMigrationChain_0028 verifies that the real runner applies every
+// migration 0001..0028 exactly once in forward order, records the correct
 // checksum, is idempotent on re-run, and that the previously applied 0001..0011
 // files are byte-for-byte the canonical versions.
-func TestFreshMigrationChain_0027(t *testing.T) {
+func TestFreshMigrationChain_0028(t *testing.T) {
 	pool := migPool(t)
 	ctx := context.Background()
 
@@ -63,8 +63,8 @@ func TestFreshMigrationChain_0027(t *testing.T) {
 	if err != nil {
 		t.Fatalf("discover migrations: %v", err)
 	}
-	if len(migrations) != 27 {
-		t.Fatalf("expected 27 migrations in the chain, got %d", len(migrations))
+	if len(migrations) != 28 {
+		t.Fatalf("expected 28 migrations in the chain, got %d", len(migrations))
 	}
 	for i, m := range migrations {
 		if m.Version != i+1 {
@@ -76,8 +76,8 @@ func TestFreshMigrationChain_0027(t *testing.T) {
 	if err != nil {
 		t.Fatalf("apply full chain: %v", err)
 	}
-	if n != 27 {
-		t.Fatalf("expected 27 newly applied migrations, got %d", n)
+	if n != 28 {
+		t.Fatalf("expected 28 newly applied migrations, got %d", n)
 	}
 
 	var count int
@@ -85,11 +85,11 @@ func TestFreshMigrationChain_0027(t *testing.T) {
 	var outOfOrder int
 	if err := pool.QueryRow(ctx,
 		`SELECT count(*), count(DISTINCT version),
-		        count(*) FILTER (WHERE version < 1 OR version > 27)::int
+		        count(*) FILTER (WHERE version < 1 OR version > 28)::int
 		   FROM schema_migrations`).Scan(&count, &distinct, &outOfOrder); err != nil {
 		t.Fatalf("read ledger: %v", err)
 	}
-	if count != 27 || distinct != 27 || outOfOrder != 0 {
+	if count != 28 || distinct != 28 || outOfOrder != 0 {
 		t.Fatalf("ledger wrong: rows=%d distinct=%d out-of-range=%d", count, distinct, outOfOrder)
 	}
 
@@ -124,8 +124,8 @@ func TestFreshMigrationChain_0027(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&after); err != nil {
 		t.Fatalf("re-read ledger: %v", err)
 	}
-	if after != 27 {
-		t.Fatalf("ledger changed on re-run: %d rows, want 27", after)
+	if after != 28 {
+		t.Fatalf("ledger changed on re-run: %d rows, want 28", after)
 	}
 
 	// Schema compatibility: the objects introduced by 0012..0014 are present,
@@ -147,8 +147,8 @@ func TestFreshMigrationChain_0027(t *testing.T) {
 	}
 	var permCount, permGrants int
 	if err := pool.QueryRow(ctx,
-		`SELECT count(*) FROM permissions`).Scan(&permCount); err != nil || permCount != 18 {
-		t.Fatalf("permissions count probe failed: count=%d err=%v (want 18 after 0019)", permCount, err)
+		`SELECT count(*) FROM permissions`).Scan(&permCount); err != nil || permCount != 20 {
+		t.Fatalf("permissions count probe failed: count=%d err=%v (want 20 after 0028)", permCount, err)
 	}
 	if err := pool.QueryRow(ctx,
 		`SELECT count(*) FROM role_permissions rp
@@ -364,6 +364,37 @@ func TestFreshMigrationChain_0027(t *testing.T) {
 		  WHERE table_name='patient_consents' AND is_nullable='YES'
 		    AND column_name IN ('text_hash','grantee_type','grantee_id','expires_at')`).Scan(&consentNullable); err != nil || consentNullable != 4 {
 		t.Fatalf("consent slice-5 nullable probe failed: columns=%d err=%v (want 4 nullable after 0027)", consentNullable, err)
+	}
+	// 0028 adds Fase 4 SATUSEHAT wiring: patient.identifier.manage +
+	// satusehat.sync.read (18 -> 20 keys, super_admin + facility_admin
+	// only) and the satusehat_encounter_sync outbox, empty on a fresh
+	// chain (rows exist only when the flag is on and a visit completes).
+	var identifierManageGrants, syncReadGrants, syncCols, syncRows, syncUniq int
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM role_permissions rp
+		  JOIN permissions p ON p.id = rp.permission_id
+		 WHERE p.key = 'patient.identifier.manage'`).Scan(&identifierManageGrants); err != nil || identifierManageGrants != 2 {
+		t.Fatalf("patient.identifier.manage grants probe failed: count=%d err=%v (want 2 roles after 0028)", identifierManageGrants, err)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM role_permissions rp
+		  JOIN permissions p ON p.id = rp.permission_id
+		 WHERE p.key = 'satusehat.sync.read'`).Scan(&syncReadGrants); err != nil || syncReadGrants != 2 {
+		t.Fatalf("satusehat.sync.read grants probe failed: count=%d err=%v (want 2 roles after 0028)", syncReadGrants, err)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM information_schema.columns
+		  WHERE table_name='satusehat_encounter_sync'
+		    AND column_name IN ('id','queue_ticket_id','appointment_id','facility_id','patient_id','status','skip_reason','encounter_id','condition_id','attempts','next_attempt_at','last_error_code','visit_started_at','visit_ended_at','sent_at','created_at','updated_at')`).Scan(&syncCols); err != nil || syncCols != 17 {
+		t.Fatalf("satusehat_encounter_sync column probe failed: columns=%d err=%v (want 17 after 0028)", syncCols, err)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM pg_indexes
+		  WHERE indexname IN ('uq_satusehat_sync_queue_ticket','uq_satusehat_sync_appointment','idx_satusehat_sync_due','idx_satusehat_sync_facility_status')`).Scan(&syncUniq); err != nil || syncUniq != 4 {
+		t.Fatalf("satusehat_encounter_sync index probe failed: indexes=%d err=%v (want 4 after 0028)", syncUniq, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM satusehat_encounter_sync`).Scan(&syncRows); err != nil || syncRows != 0 {
+		t.Fatalf("satusehat_encounter_sync must start empty: rows=%d err=%v", syncRows, err)
 	}
 }
 
